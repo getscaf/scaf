@@ -1,8 +1,12 @@
+import json
+import stat
 from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass
+from pathlib import Path
 
 import copier
+import yaml
 from copier import Worker
 from copier.errors import InvalidTypeError, UnsafeTemplateError, UserMessageError
 from copier.types import MISSING
@@ -12,6 +16,41 @@ from prompt_toolkit.validation import ValidationError
 from questionary import unsafe_prompt
 
 from .errors import ScafAnswerError, ScafError, ScafTemplateError, ScafValidationError
+from .managed_paths import inspect_managed_path
+
+
+def _validate_render_source(checkout: Path, copy_root: Path) -> None:
+    if not copy_root.is_relative_to(checkout):
+        raise ScafValidationError(f"Invalid template subdirectory '{copy_root}'.")
+    if copy_root != checkout:
+        relative = copy_root.relative_to(checkout).as_posix()
+        if inspect_managed_path(checkout, relative).kind != "directory":
+            raise ScafValidationError(f"Invalid template subdirectory '{relative}'.")
+
+    checkout = checkout.resolve()
+
+    def visit(directory: Path, real_directory: Path, ancestors: set[Path]) -> None:
+        for entry in sorted(directory.iterdir()):
+            path = entry.relative_to(copy_root).as_posix()
+            mode = entry.lstat().st_mode
+            resolved = real_directory / entry.name
+            if stat.S_ISLNK(mode):
+                try:
+                    resolved = entry.resolve(strict=True)
+                except (OSError, RuntimeError) as error:
+                    raise ScafValidationError(
+                        f"Invalid source symlink '{path}': {error}"
+                    ) from error
+                if not resolved.is_relative_to(checkout) or resolved in ancestors:
+                    raise ScafValidationError(f"Unsafe source symlink '{path}'.")
+                mode = resolved.lstat().st_mode
+            if stat.S_ISDIR(mode):
+                visit(entry, resolved, ancestors | {resolved})
+            elif not stat.S_ISREG(mode):
+                raise ScafValidationError(f"Invalid non-regular source path '{path}'.")
+
+    real_root = copy_root.resolve()
+    visit(copy_root, real_root, {real_root})
 
 
 @dataclass(frozen=True)
@@ -35,13 +74,16 @@ class Copier81Compatibility:
                 f"Scaf Compose requires Copier 8.1.0; found {copier.__version__}."
             )
 
-    def collect_answers(self, worker: Worker) -> Mapping[str, object]:
+    def collect_answers(
+        self, worker: Worker, *, resolved: bool = False
+    ) -> Mapping[str, object]:
+        """Validate answers; on render replay, keep non-question context data."""
         self.require_supported_version()
         worker._check_unsafe("copy")
         questions = worker.template.questions_data
         owner = "Parent" if self._child_name is None else f"Child {self._child_name!r}"
         unknown = worker.data.keys() - questions.keys()
-        if unknown and not self._ignore_removed:
+        if unknown and not (self._ignore_removed or resolved):
             names = ", ".join(repr(name) for name in sorted(unknown))
             raise ScafValidationError(f"{owner} has unknown questions: {names}")
 
@@ -57,7 +99,7 @@ class Copier81Compatibility:
             init={
                 key: value
                 for key, value in worker.data.items()
-                if key in questions and key not in secret_defaults
+                if (key in questions or resolved) and key not in secret_defaults
             },
             last={
                 key: value
@@ -82,6 +124,14 @@ class Copier81Compatibility:
                         continue
                 if name in answers.init:
                     supplied = answers.init[name]
+                    if resolved and isinstance(supplied, str):
+                        # Copier interprets strings as source JSON or YAML, not
+                        # already-decoded values. Quote them for its validation.
+                        type_name = question.get_type_name()
+                        if type_name == "json":
+                            supplied = json.dumps(supplied)
+                        elif type_name == "yaml":
+                            supplied = yaml.safe_dump(supplied)
                     answer = question.parse_answer(supplied)
                     # Copier's validator parses its input itself (e.g. JSON text).
                     if not question.validate_answer(supplied):
@@ -109,6 +159,42 @@ class Copier81Compatibility:
             for name, value in answers.user.items()
             if name not in answers.hidden
         }
+
+    def render_without_tasks(self, worker: Worker) -> None:
+        self.require_supported_version()
+        self.collect_answers(worker, resolved=True)
+        copy_root = worker.template_copy_root
+        _validate_render_source(worker.template.local_abspath, copy_root)
+
+        # Copier checks existing bytes before writing, so validate the destination
+        # before even asking it whether this path may be rendered.
+        destination = worker.dst_path.absolute()
+        render_allowed = worker._render_allowed
+        solve_conflict = worker._solve_render_conflict
+
+        def checked_render_allowed(path: Path, **kwargs: object) -> bool:
+            is_dir = kwargs.get("is_dir", False)
+            if is_dir and path == Path("."):
+                facts = inspect_managed_path(destination.parent, destination.name)
+            else:
+                facts = inspect_managed_path(destination, path.as_posix())
+            expected = "directory" if is_dir else "regular"
+            if facts.kind not in {"missing", expected}:
+                raise ScafValidationError(
+                    f"Invalid rendered path '{path}': {facts.kind}."
+                )
+            return render_allowed(path, **kwargs)
+
+        def reject_conflict(path: Path) -> bool:
+            raise ScafValidationError(f"Multiple source entries render to '{path}'.")
+
+        worker._render_allowed = checked_render_allowed
+        worker._solve_render_conflict = reject_conflict
+        try:
+            worker._render_folder(copy_root)
+        finally:
+            worker._solve_render_conflict = solve_conflict
+            worker._render_allowed = render_allowed
 
     def answer_environment(self, worker: Worker) -> Environment:
         self.require_supported_version()
