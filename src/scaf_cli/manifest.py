@@ -10,7 +10,7 @@ from yaml.constructor import ConstructorError
 from yaml.nodes import MappingNode
 
 from .errors import ScafValidationError
-from .paths import RootGlob, normalize_relative_path
+from .paths import RootGlob, normalize_relative_path, reserved_project_namespace
 from .versioning import require_minimum_version
 
 TOP_LEVEL_FIELDS = {"_min_scaf_version", "dependencies", "compose"}
@@ -243,9 +243,9 @@ def parse_manifest(text: str, current_version: str) -> ComposeManifest:
         path = normalize_relative_path(raw, "compose path")
         if "*" in path or "?" in path:
             raise ScafValidationError(f"Compose key must be a literal path: {raw!r}")
-        if path.split("/", 1)[0].casefold() == ".scaf":
+        if reserved := reserved_project_namespace(path):
             raise ScafValidationError(
-                f"Compose path targets reserved .scaf metadata: {raw!r}"
+                f"Compose path targets reserved {reserved} metadata: {raw!r}"
             )
         if path in compose:
             raise ScafValidationError(f"Duplicate compose path {path!r}")

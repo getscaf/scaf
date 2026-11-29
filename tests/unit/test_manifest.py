@@ -89,6 +89,7 @@ from scaf_cli.paths import RootGlob
             r"reserved.*\.scaf",
         ),
         ("compose: {.SCAF: {strategy: render}}", r"reserved.*\.scaf"),
+        ("compose: {.GiT/config: {strategy: render}}", r"reserved.*\.git"),
         (
             "compose: {x: {strategy: render}, './x': {strategy: render}}",
             "Duplicate compose path",

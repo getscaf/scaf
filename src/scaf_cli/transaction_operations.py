@@ -60,8 +60,15 @@ def restore_operation(
     root: Directory, identifier: str, op: Operation, progress: Progress | None
 ) -> None:
     path = root.path / op.path
+    scratch = scratch_name(identifier, op.number)
+    if progress is not None and not progress.needs_restore(path, scratch):
+        return
+    restore_target = progress is None or path in progress.mutated
     with describe("roll back managed path", path):
-        with root.parent(op.path, check_case=op.backup is None) as (parent, name):
+        with root.parent(op.path, check_case=restore_target and op.backup is None) as (
+            parent,
+            name,
+        ):
             if parent is None:
                 if op.backup is not None or (
                     progress is not None and path in progress.parents
@@ -74,17 +81,20 @@ def restore_operation(
                     name,
                     op.backup,
                     op.candidate,
-                    scratch_name(identifier, op.number),
+                    scratch,
                     progress,
                 )
                 return
             entry = require_kind(parent, name, is_directory=True)
             if progress is not None:
-                if path not in progress.created:
-                    return
                 progress.require_parent(parent, name)
                 if entry is not None:
-                    _require_same_directory(progress.created[path], entry, name)
+                    expected = progress.created.get(path)
+                    if expected is None:
+                        raise ScafValidationError(
+                            "Created directory identity is unknown."
+                        )
+                    _require_same_directory(expected, entry, name)
             if entry is None:
                 parent.sync()
             else:

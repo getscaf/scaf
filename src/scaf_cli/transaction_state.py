@@ -4,13 +4,13 @@ from dataclasses import asdict, dataclass
 
 import yaml
 
-from .answer_values import exact_values_equal
 from .errors import ScafTransactionError, ScafUpdateConflictError, ScafValidationError
 from .reconciliation import FileSnapshot
 from .state_files import (
     ProjectState,
     deserialize_project_state,
     serialize_project_state,
+    yaml_values_equal,
 )
 from .transaction_fs import Directory, Progress, describe, restore_file, scratch_name
 
@@ -35,11 +35,11 @@ def capture_live_state(metadata: Directory, previous: ProjectState) -> StateSnap
 
     try:
         current = deserialize_project_state(read)
-        equal = exact_values_equal(
+        equal = yaml_values_equal(
             tuple(asdict(row) for row in current.files),
             tuple(asdict(row) for row in previous.files),
         ) and all(
-            exact_values_equal(dict(left), dict(right))
+            yaml_values_equal(dict(left), dict(right))
             for left, right in (
                 (current.manifest, previous.manifest),
                 (current.lock, previous.lock),
@@ -179,7 +179,10 @@ class StateChanges:
     def restore(self, metadata: Directory, progress: Progress | None) -> None:
         prior_spellings = {name.casefold(): name for name in self.previous.files}
         for name, scratch in self._paths(self.previous):
-            with describe("restore project state", metadata.path / name):
+            path = metadata.path / name
+            if progress is not None and not progress.needs_restore(path, scratch):
+                continue
+            with describe("restore project state", path):
                 with metadata.parent(name) as (parent, basename):
                     if parent is None:
                         raise ScafValidationError("Stored state ancestor is missing.")

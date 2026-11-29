@@ -11,7 +11,11 @@ from support.git_repositories import (
 )
 
 from scaf_cli.errors import ScafResolveError
-from scaf_cli.sources import ResolutionWorkspace, normalize_copier_git_locator
+from scaf_cli.sources import (
+    LockedSource,
+    ResolutionWorkspace,
+    normalize_copier_git_locator,
+)
 
 pytestmark = pytest.mark.usefixtures("isolate_git_config")
 
@@ -410,10 +414,13 @@ def test_locked_tag_must_still_point_to_locked_commit(tmp_path, repository, chan
     create_branch(repo, "1.0", first)
     create_tag(repo, "2.0", head)
     with ResolutionWorkspace(tmp_path / "workspace") as workspace:
-        source = workspace.resolve(str(repo), None, tmp_path)
-        workspace.verify_locked_tag(source, "2.0", head)
-        with pytest.raises(ScafResolveError, match="1.0"):
-            workspace.verify_locked_tag(source, "1.0", first)
+        valid = LockedSource(None, None, "omitted", "2.0", head)
+        assert workspace.resolve(str(repo), None, tmp_path, locked=valid).commit == head
+        stale = LockedSource(None, None, "omitted", "1.0", first)
+        with pytest.raises(
+            ScafResolveError, match=rf"Locked tag '1\.0' (is )?{change}"
+        ):
+            workspace.resolve(str(repo), None, tmp_path, locked=stale)
 
 
 def test_exception_cleans_owned_contexts_without_touching_local_repo(

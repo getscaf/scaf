@@ -79,10 +79,15 @@ def open_project_root(path: Path) -> Iterator["Directory"]:
 @dataclass
 class Progress:
     leases: ExitStack | None = None
+    # Target syscalls that returned successfully, even if the following fsync failed.
+    mutated: set[Path] = field(default_factory=set)
     created: dict[Path, os.stat_result] = field(default_factory=dict)
     parents: dict[Path, tuple[tuple[int, int], ...]] = field(default_factory=dict)
     scratch: set[Path] = field(default_factory=set)
     _pinned: set[tuple[int, int]] = field(default_factory=set)
+
+    def needs_restore(self, target: Path, scratch: str) -> bool:
+        return target in self.mutated or target.with_name(scratch) in self.scratch
 
     def record_parent(self, directory: "Directory", name: str) -> None:
         for ancestor in directory.chain():
@@ -231,6 +236,7 @@ class Directory:
             self.verify_binding()
             file_ops.mkdir(name, mode, dir_fd=self.fd, path=self.path / name)
             if progress is not None:
+                progress.mutated.add(self.path / name)
                 progress.created[self.path / name] = os.lstat(name, dir_fd=self.fd)
             with self.child(name) as created:
                 if progress is not None:
@@ -291,6 +297,7 @@ class Directory:
                 self.expect_file(name, before, exact_name=exact_name, check_case=True)
                 file_ops.replace(scratch, name, dir_fd=self.fd, path=path)
                 if progress is not None:
+                    progress.mutated.add(path)
                     progress.scratch.remove(self.path / scratch)
                 self.sync()
 
@@ -306,13 +313,15 @@ class Directory:
             if progress is not None:
                 progress.record_parent(self, name)
             self.expect_file(name, before, exact_name=exact_name)
-            self.unlink(name)
+            self.unlink(name, progress=progress)
 
-    def unlink(self, name: str) -> None:
+    def unlink(self, name: str, *, progress: Progress | None = None) -> None:
         path = self.path / name
         with describe("delete file", path):
             self.verify_binding()
             file_ops.unlink(name, dir_fd=self.fd, path=path)
+            if progress is not None:
+                progress.mutated.add(path)
             self.sync()
 
     def rmdir(
@@ -382,11 +391,14 @@ def restore_file(
     exact_name: bool = False,
     alternate: str | None = None,
 ) -> None:
-    """Undo only a recognizable after-state; do not rewrite the before-state."""
+    """Undo only a recognizable after-state; never infer mutations in live rollback."""
     with describe("restore file", directory.path / name):
         directory.verify_binding()
         if progress is not None:
             progress.require_parent(directory, name)
+            if directory.path / name not in progress.mutated:
+                remove_scratch(directory, scratch, progress)
+                return
         _require_no_case_alias(directory.fd, name, alternate=alternate)
         remove_scratch(directory, scratch, progress)
         current = directory.snapshot(name, exact_name=exact_name)

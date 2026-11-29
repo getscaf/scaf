@@ -124,12 +124,7 @@ def test_structural_conflicts_cover_casefold_groups_and_ancestor_files():
         [_child("python", "docs/page", "assets/logo", "assets/a/b", "STRASSE")],
         _files("DOCS", "assets", "Straße", "strasse", "assets-old/logo"),
     )
-    assert [issue.path for issue in analysis.conflicts] == [
-        "DOCS",
-        "STRASSE",
-        "assets",
-        "assets",
-    ]
+    assert {issue.path for issue in analysis.conflicts} == {"DOCS", "STRASSE", "assets"}
     with pytest.raises(ScafConflictError) as raised:
         require_ownership_map(analysis)
     for path in (

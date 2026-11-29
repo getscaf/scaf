@@ -10,9 +10,9 @@ import pytest
 import yaml
 from support.copier_templates import create_copier_template
 from support.git_repositories import git
+from support.transaction_projects import load_project_state
 
 from scaf_cli.cli import main
-from scaf_cli.state_files import load_project_state
 
 pytestmark = pytest.mark.filterwarnings(
     "ignore:GitWildMatchPattern .* is deprecated:DeprecationWarning:pathspec"
@@ -280,6 +280,51 @@ def test_ref_adding_or_removing_manifest_selects_pipeline(parent, tmp_path):
         )
         assert (destination / "name").read_text() == ref
         assert (destination / ".scaf").is_dir() is (ref == "compose")
+
+
+@pytest.mark.parametrize(
+    ("files", "reason", "paths"),
+    [
+        ({"template/Docs/a.txt": "a"}, "case", ("Docs/a.txt", "docs/b.txt")),
+        ({"template/{{ '.git' }}/example.txt": "a"}, "reserved", (".git/example.txt",)),
+        ({"template/{{ '.GiT' }}/example.txt": "a"}, "reserved", (".GiT/example.txt",)),
+    ],
+)
+def test_preview_reports_unsafe_ownership_and_create_refuses_it(
+    parent, tmp_path, capsys, files, reason, paths
+):
+    dependencies = ()
+    if reason == "case":
+        child = create_copier_template(tmp_path / "child", {}, {"docs/b.txt": "b"})
+        dependencies = ({"name": "child", "repo": str(child)},)
+    source = parent(files=files, dependencies=dependencies)
+    destination = tmp_path / "project"
+
+    assert main(["preview", str(source), "--defaults"]) == 0
+    report = capsys.readouterr().out
+    assert "Unresolved conflicts:" in report
+    assert reason in report and all(path in report for path in paths)
+    assert_cli_error(
+        capsys,
+        ["create", str(source), str(destination), "--defaults"],
+        "ScafConflictError",
+        reason,
+    )
+    assert not destination.exists()
+
+
+def test_parent_task_git_init_creates_an_unmanaged_repository(
+    parent, tmp_path, monkeypatch
+):
+    source = parent(config={"_tasks": [["git", "init"]]})
+    destination = tmp_path / "project"
+    assert main(["create", str(source), str(destination), "--defaults"]) == 0
+    assert (destination / ".git/HEAD").is_file()
+    assert [record.path for record in load_project_state(destination).files] == ["name"]
+    monkeypatch.chdir(destination)
+    assert main(["status"]) == 0
+    assert main(["update"]) == 0
+    assert (destination / ".git/HEAD").is_file()
 
 
 def test_parent_task_runs_once_after_state_in_staging_and_keeps_pre_task_hash(

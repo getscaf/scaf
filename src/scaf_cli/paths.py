@@ -1,3 +1,4 @@
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
 from fnmatch import fnmatchcase
 
@@ -20,6 +21,23 @@ def normalize_relative_path(raw: str, field: str) -> str:
     if not normalized:
         raise ScafValidationError(f"Invalid {field}: {raw!r}")
     return normalized
+
+
+def reserved_project_namespace(path: str) -> str | None:
+    """Return the reserved root component of a normalized managed path."""
+    namespace = path.split("/", 1)[0].casefold()
+    return namespace if namespace in {".git", ".scaf"} else None
+
+
+def case_alias_groups(paths: Iterable[str]) -> Iterator[dict[str, list[str]]]:
+    """Group affected normalized paths by spelling at each aliased component."""
+    siblings: dict[tuple[str, ...], dict[str, list[str]]] = {}
+    for path in sorted(paths):
+        prefix = ()
+        for name in path.split("/"):
+            prefix += (name.casefold(),)
+            siblings.setdefault(prefix, {}).setdefault(name, []).append(path)
+    yield from (spellings for spellings in siblings.values() if len(spellings) > 1)
 
 
 @dataclass(frozen=True)

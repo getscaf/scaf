@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from typing import Literal
 
 from .errors import ScafTransactionError, ScafValidationError
-from .paths import normalize_relative_path
+from .paths import normalize_relative_path, reserved_project_namespace
 from .reconciliation import FileSnapshot, matches_managed
 from .state_files import _is_integer
 from .transaction_fs import Directory
@@ -34,7 +34,7 @@ def journal_name(name: str) -> tuple[str, str]:
 
 def managed_path(path: str) -> str:
     normalized = normalize_relative_path(path, "journal path")
-    if normalized != path or path.split("/", 1)[0].casefold() in {".git", ".scaf"}:
+    if normalized != path or reserved_project_namespace(path):
         raise ScafValidationError("Non-normalized or reserved managed path.")
     os.fsencode(path)
     return path

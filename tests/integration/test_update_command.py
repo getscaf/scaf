@@ -1,6 +1,7 @@
 import hashlib
 import sys
 import tempfile
+from datetime import date
 
 import pytest
 import yaml
@@ -8,13 +9,13 @@ from copier import Worker
 from support.copier_templates import create_copier_template
 from support.failing_file_ops import FailingFileOps
 from support.git_repositories import commit_files, create_tag, git
-from support.transaction_projects import fixture_project, snapshot
+from support.transaction_projects import fixture_project, load_project_state, snapshot
 
 from scaf_cli import transaction_fs
 from scaf_cli.cli import main
 from scaf_cli.git_client import GitClient
 from scaf_cli.project_lock import project_lock, require_project_lock
-from scaf_cli.state_files import load_project_state, serialize_project_state
+from scaf_cli.state_files import serialize_project_state
 from scaf_cli.transactions import load_prepared_transaction, prepare_transaction
 
 pytestmark = pytest.mark.filterwarnings(
@@ -50,6 +51,42 @@ def create_project(parent, monkeypatch, *options):
     assert main(["create", str(parent), str(project), "--defaults", *options]) == 0
     monkeypatch.chdir(project)
     return project
+
+
+def test_create_status_unchanged_update_status_with_yaml_date_mapping(
+    tmp_path, monkeypatch, capsys
+):
+    child = create_copier_template(
+        tmp_path / "child",
+        {"release": {"type": "str"}},
+        {"date.txt.jinja": "{{ release }}"},
+    )
+    parent = make_parent(
+        tmp_path / "parent",
+        manifest={
+            "dependencies": [
+                {
+                    "name": "child",
+                    "repo": str(child),
+                    "answers": {"release": date(2026, 8, 19)},
+                }
+            ]
+        },
+    )
+    project = create_project(parent, monkeypatch)
+    assert (project / "date.txt").read_text() == "2026-08-19"
+    assert yaml.safe_load((project / ".scaf/manifest.yml").read_text())["dependencies"][
+        0
+    ]["answers"]["release"] == date(2026, 8, 19)
+    capsys.readouterr()
+    assert main(["status"]) == 0
+    before = capsys.readouterr()
+    assert not before.err and "Managed files by owner:" in before.out
+    assert main(["update"]) == 0
+    assert not capsys.readouterr().err
+    assert main(["status"]) == 0
+    assert capsys.readouterr() == before
+    assert (project / "date.txt").read_text() == "2026-08-19"
 
 
 def fail_if_called(*args, **kwargs):

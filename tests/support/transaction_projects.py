@@ -1,13 +1,41 @@
 import hashlib
 import stat
+from pathlib import Path
 
+from scaf_cli.errors import ScafValidationError
+from scaf_cli.managed_paths import inspect_managed_path
 from scaf_cli.reconciliation import (
     DeleteOperation,
     FileSnapshot,
     ReconciliationPlan,
     WriteOperation,
 )
-from scaf_cli.state_files import ManagedFileState, ProjectState, write_project_state
+from scaf_cli.state_files import (
+    ManagedFileState,
+    ProjectState,
+    deserialize_project_state,
+    write_project_state,
+)
+
+
+def load_project_state(project_root: Path) -> ProjectState:
+    """Inspect test fixtures without taking a live lock or redacting codec errors."""
+
+    def read(name: str) -> str:
+        relative = f".scaf/{name}"
+        try:
+            facts = inspect_managed_path(project_root, relative)
+            if facts.kind != "regular":
+                raise ScafValidationError(
+                    f"Expected a regular file, found {facts.kind}"
+                )
+            return facts.path.read_text(encoding="utf-8")
+        except (OSError, UnicodeError, ScafValidationError) as error:
+            raise ScafValidationError(
+                f"Cannot read {project_root / relative}: {error}"
+            ) from error
+
+    return deserialize_project_state(read)
 
 
 def managed(path, content, mode):

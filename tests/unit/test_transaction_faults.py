@@ -12,14 +12,19 @@ from shutil import copy2, copytree
 
 import pytest
 from support.failing_file_ops import FailingFileOps
-from support.transaction_projects import fixture_project, put, snapshot
+from support.transaction_projects import (
+    fixture_project,
+    load_project_state,
+    put,
+    snapshot,
+)
 
 from scaf_cli import transaction_fs
 from scaf_cli.errors import ScafTransactionError
 from scaf_cli.project_lock import project_lock
 from scaf_cli.reconciliation import ReconciliationPlan
 from scaf_cli.recovery import recover_transactions
-from scaf_cli.state_files import ProjectState, load_project_state
+from scaf_cli.state_files import ProjectState
 from scaf_cli.transactions import (
     commit_transaction,
     load_prepared_transaction,

@@ -192,20 +192,6 @@ class ResolutionWorkspace:
             locator, resolved_locator, path, requested_ref, kind, selected_ref, commit
         )
 
-    def verify_locked_tag(
-        self, source: ResolvedSource, selected_ref: str, commit: str
-    ) -> None:
-        locator = source.resolved_locator
-        path = source.root if _is_remote(locator) else Path(locator)
-        try:
-            self._verify_tag(
-                path, self._git.list_refs(path, "refs/tags"), selected_ref, commit
-            )
-        except ScafResolveError as error:
-            raise ScafResolveError(
-                f"Cannot verify locked tag for {locator!r}: {error}"
-            ) from error
-
     def _verify_tag(
         self, path: Path, tags: Mapping[str, str], selected_ref: str, commit: str
     ) -> None:

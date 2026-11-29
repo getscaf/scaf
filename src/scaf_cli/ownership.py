@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING, Literal
 from .errors import ScafConflictError, ScafValidationError
 from .inventory import FileRecord
 from .manifest import ComposeManifest, ComposeRule, ConcatRule, PreferRule
+from .paths import case_alias_groups, reserved_project_namespace
 
 if TYPE_CHECKING:
     from .copier_render import ChildRender
@@ -114,21 +115,22 @@ def _structural_conflicts(paths: Iterable[str]) -> list[OwnershipConflict]:
         folded_paths[path.casefold()].append(path)
 
     conflicts = []
-    for folded, paths in folded_paths.items():
-        if len(paths) > 1:
-            names = ", ".join(repr(name) for name in paths)
-            conflicts.append(
-                OwnershipConflict(
-                    paths[0],
-                    tuple(paths),
-                    f"Final paths {names} collide ignoring case. Rename or exclude competing outputs.",
-                )
+    for spellings in case_alias_groups(paths):
+        affected = tuple(sorted(path for group in spellings.values() for path in group))
+        names = ", ".join(repr(name) for name in sorted(spellings))
+        conflicts.append(
+            OwnershipConflict(
+                affected[0],
+                affected,
+                f"Final path components {names} collide ignoring case. Rename or exclude competing outputs.",
             )
+        )
+    for folded, affected in folded_paths.items():
         prefix = folded
         while "/" in prefix:
             prefix = prefix.rsplit("/", 1)[0]
             for ancestor in folded_paths.get(prefix, ()):
-                for path in paths:
+                for path in affected:
                     conflicts.append(
                         OwnershipConflict(
                             ancestor,
@@ -164,14 +166,14 @@ def analyze_ownership(
         parent = path in parent_files
         child_names = tuple(produced.get(path, ()))
         rule = manifest.compose.get(path)
-        reserved = path.split("/", 1)[0].casefold() == ".scaf"
+        reserved = reserved_project_namespace(path)
         if reserved:
             candidates = (("parent",) if parent else ()) + child_names
             conflicts.append(
                 OwnershipConflict(
                     path,
                     candidates,
-                    "Targets reserved .scaf metadata. Rename or exclude this output.",
+                    f"Targets reserved {reserved} metadata. Rename or exclude this output.",
                 )
             )
         if rule is not None:

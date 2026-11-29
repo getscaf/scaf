@@ -6,7 +6,14 @@ from dataclasses import replace
 
 import pytest
 from support.failing_file_ops import FailingFileOps
-from support.transaction_projects import fixture_project, managed, put, snapshot, state
+from support.transaction_projects import (
+    fixture_project,
+    load_project_state,
+    managed,
+    put,
+    snapshot,
+    state,
+)
 
 from scaf_cli import transaction_fs
 from scaf_cli.errors import ScafTransactionError, ScafUpdateConflictError
@@ -17,7 +24,7 @@ from scaf_cli.reconciliation import (
     StateOnlyOperation,
 )
 from scaf_cli.recovery import recover_transactions
-from scaf_cli.state_files import load_project_state, write_project_state
+from scaf_cli.state_files import write_project_state
 from scaf_cli.transactions import (
     commit_transaction,
     load_prepared_transaction,
@@ -340,6 +347,34 @@ def test_terminal_cleanup_failure_does_not_roll_back(
     assert journals(tmp_path) == []
 
 
+@pytest.mark.parametrize("path", ["existing/update", "old.txt"])
+def test_live_rollback_does_not_reverse_unperformed_file_mutations(
+    tmp_path, project, monkeypatch, path
+):
+    previous, plan = project
+    with project_lock(tmp_path):
+        transaction = prepare_transaction(tmp_path, plan, previous)
+        if path == "old.txt":
+            (tmp_path / path).unlink()
+        else:
+            put(tmp_path, path, b"replacement", 0o644)
+        # Stop after the abort marker so recovery can prove it's cleanup-only.
+        inject(monkeypatch, ("rmdir", ".aborted"))
+        with pytest.raises(ScafTransactionError, match=path):
+            commit_transaction(transaction)
+        assert journals(tmp_path) == [f"{transaction.identifier}.aborted"]
+        recover_transactions(tmp_path)
+    assert journals(tmp_path) == []
+    assert not (tmp_path / ".github").exists()
+    assert load_project_state(tmp_path) == previous
+    if path == "old.txt":
+        assert not (tmp_path / path).exists()
+        assert (tmp_path / "existing/update").read_bytes() == b"old bytes"
+    else:
+        assert (tmp_path / path).read_bytes() == b"replacement"
+        assert stat.S_IMODE((tmp_path / path).stat().st_mode) == 0o644
+
+
 @pytest.mark.parametrize("timing", ["before commit", "during scratch fsync"])
 def test_commit_recheck_preserves_external_replacement(
     tmp_path, project, monkeypatch, timing
@@ -365,12 +400,7 @@ def test_commit_recheck_preserves_external_replacement(
             commit_transaction(transaction)
         assert (tmp_path / "existing/update").read_bytes() == b"external replacement"
         assert stat.S_IMODE((tmp_path / "existing/update").stat().st_mode) == 0o711
-        assert transaction.journal_root.is_dir()
         assert not list((tmp_path / "existing").glob("*.scaf-tmp"))
-        with pytest.raises(ScafTransactionError, match="existing/update"):
-            recover_transactions(tmp_path)
-        put(tmp_path, "existing/update", b"old bytes", 0o751)
-        recover_transactions(tmp_path)
     assert not (tmp_path / ".github").exists()
     assert journals(tmp_path) == []
 
@@ -395,7 +425,9 @@ def test_retargeted_ancestor_is_not_followed(tmp_path, monkeypatch, when):
             inject(monkeypatch, ("write", "/.scaf/state.json", swap))
         with pytest.raises(ScafTransactionError, match="existing"):
             commit_transaction(transaction)
-        assert journals(root) == [transaction.journal_root.name]
+        assert journals(root) == (
+            [transaction.journal_root.name] if when == "rollback" else []
+        )
         assert sentinel.read_bytes() == b"sentinel"
         assert stat.S_IMODE(sentinel.stat().st_mode) == 0o600
 

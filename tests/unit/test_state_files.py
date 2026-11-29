@@ -4,6 +4,7 @@ from types import MappingProxyType
 import pytest
 import yaml
 from support.git_repositories import commit_files, init_repository
+from support.transaction_projects import load_project_state
 
 from scaf_cli.answers import storable_answers
 from scaf_cli.errors import ScafValidationError
@@ -12,7 +13,7 @@ from scaf_cli.manifest import parse_manifest
 from scaf_cli.ownership import Owner
 from scaf_cli.sources import ResolutionWorkspace, ResolvedSource
 from scaf_cli.staging import write_candidate
-from scaf_cli.state_files import build_project_state, load_project_state
+from scaf_cli.state_files import build_project_state
 
 COMMIT = "0123456789abcdef0123456789abcdef01234567"
 
@@ -287,6 +288,7 @@ def test_load_rejects_unknown_schema_version(candidate, name, version):
         "nul\x00file",
         ".scaf",
         ".Scaf/lock.yml",
+        ".GiT/config",
     ],
 )
 def test_load_rejects_duplicate_or_unsafe_managed_paths(candidate, path):

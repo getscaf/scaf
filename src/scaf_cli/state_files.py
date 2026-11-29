@@ -4,6 +4,7 @@ import re
 import stat
 from collections.abc import Callable, Mapping
 from dataclasses import asdict, dataclass
+from math import isnan
 from pathlib import Path
 from typing import Literal
 
@@ -11,7 +12,6 @@ import yaml
 
 from .errors import ScafValidationError
 from .inventory import FileRecord
-from .managed_paths import inspect_managed_path
 from .manifest import (
     ComposeManifest,
     ConcatRule,
@@ -20,9 +20,38 @@ from .manifest import (
     parse_manifest,
 )
 from .ownership import Owner
-from .paths import normalize_relative_path
+from .paths import normalize_relative_path, reserved_project_namespace
 from .sources import VALID_REQUEST_KINDS, ResolvedSource, release_tag_version
 from .version import __version__
+
+
+def _yaml_key(value: object) -> tuple[type, object]:
+    # SafeLoader mapping keys and set members are hashable YAML scalars.
+    # NaN needs a stable key because Python deliberately makes it unequal to itself.
+    kind = type(value)
+    return kind, None if kind is float and isnan(value) else value
+
+
+def yaml_values_equal(left: object, right: object) -> bool:
+    """Compare decoded state, including SafeLoader's non-JSON values."""
+    kind = type(left)
+    if kind is not type(right):
+        return False
+    if kind is dict:
+        right_by_key = {_yaml_key(key): value for key, value in right.items()}
+        return len(left) == len(right) and all(
+            (key := _yaml_key(raw_key)) in right_by_key
+            and yaml_values_equal(value, right_by_key[key])
+            for raw_key, value in left.items()
+        )
+    if kind in (list, tuple):
+        return len(left) == len(right) and all(
+            yaml_values_equal(a, b) for a, b in zip(left, right)
+        )
+    if kind is set:
+        return set(map(_yaml_key, left)) == set(map(_yaml_key, right))
+    return _yaml_key(left) == _yaml_key(right)
+
 
 _SCHEMA_VERSION = 1
 _OWNER_KINDS = ("parent", "child", "render", "concat", "prefer")
@@ -49,9 +78,9 @@ class ProjectState:
 
 def managed_state_path(raw: str) -> str:
     path = normalize_relative_path(raw, "managed path")
-    if path.split("/", 1)[0].casefold() == ".scaf":
+    if reserved := reserved_project_namespace(path):
         raise ScafValidationError(
-            f"Managed path {raw!r} targets reserved .scaf metadata"
+            f"Managed path {raw!r} targets reserved {reserved} metadata"
         )
     return path
 
@@ -182,17 +211,6 @@ def write_project_state(project_root: Path, state: ProjectState) -> None:
     (metadata / "answers").mkdir()
     for name, content in files.items():
         (metadata / name).write_bytes(content)
-
-
-def _read_state(project_root: Path, name: str) -> str:
-    path = project_root / ".scaf" / name
-    try:
-        facts = inspect_managed_path(project_root, f".scaf/{name}")
-        if facts.kind != "regular":
-            raise ScafValidationError(f"Expected a regular file, found {facts.kind}")
-        return facts.path.read_text(encoding="utf-8")
-    except (OSError, UnicodeError, ScafValidationError) as error:
-        raise ScafValidationError(f"Cannot read {path}: {error}") from error
 
 
 def _check_yaml_cycles(value: object, active: set[int], seen: set[int]) -> None:
@@ -375,7 +393,3 @@ def deserialize_project_state(read: Callable[[str], str]) -> ProjectState:
         for name in ("parent", *sorted(names))
     }
     return ProjectState(manifest, lock, answers, _load_files(read))
-
-
-def load_project_state(project_root: Path) -> ProjectState:
-    return deserialize_project_state(lambda name: _read_state(project_root, name))

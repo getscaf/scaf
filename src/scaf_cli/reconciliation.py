@@ -15,7 +15,11 @@ from pathlib import Path
 
 from .candidate import ComposeCandidate
 from .errors import ScafUpdateConflictError, ScafValidationError
-from .paths import normalize_relative_path
+from .paths import (
+    case_alias_groups,
+    normalize_relative_path,
+    reserved_project_namespace,
+)
 from .staging import _DIRECTORY_FLAGS, _PARENT_FLAGS, _require_same_directory
 from .state_files import ManagedFileState, ProjectState
 
@@ -67,10 +71,6 @@ def same_file(left: FileSnapshot, right: FileSnapshot) -> bool:
 def matches_managed(snapshot: FileSnapshot, managed: ManagedFileState) -> bool:
     digest = hashlib.sha256(snapshot.content).hexdigest()
     return digest == managed.sha256 and snapshot.mode == managed.mode
-
-
-def _reserved(path: str) -> bool:
-    return path.split("/", 1)[0].casefold() in {".scaf", ".git"}
 
 
 def _check_file_unchanged(expected: os.stat_result, actual: os.stat_result) -> None:
@@ -136,7 +136,7 @@ def read_snapshot(
     component, even if the exact spelling also exists.
     """
     path = normalize_relative_path(path, "managed path")
-    if _reserved(path):
+    if reserved_project_namespace(path):
         raise ScafValidationError("Path targets reserved project metadata.")
     components = path.split("/")
     directory_flags = _DIRECTORY_FLAGS if check_case else _PARENT_FLAGS
@@ -211,16 +211,7 @@ def read_snapshot(
 def _mark_candidate_case_collisions(
     paths: Iterable[str], conflicts: dict[str, str]
 ) -> None:
-    siblings: dict[tuple[str, ...], dict[str, list[str]]] = {}
-    for path in sorted(paths):
-        prefix = ()
-        for name in path.split("/"):
-            prefix += (name.casefold(),)
-            siblings.setdefault(prefix, {}).setdefault(name, []).append(path)
-
-    for spellings in siblings.values():
-        if len(spellings) == 1:
-            continue
+    for spellings in case_alias_groups(paths):
         first, second, *_ = sorted(spellings)
         for name, affected in spellings.items():
             alias = second if name == first else first
@@ -308,7 +299,7 @@ def plan_reconciliation(
     conflicts = {}
     for entry in previous_state.files:
         path = normalize_relative_path(entry.path, "managed path")
-        namespace = path.split("/", 1)[0].casefold()
+        namespace = reserved_project_namespace(path)
         if namespace == ".git":
             conflicts[entry.path] = (
                 "previously managed path under .git is not supported"
@@ -319,7 +310,9 @@ def plan_reconciliation(
     result_files = {entry.path: entry for entry in candidate.state.files}
     for path in result_files.keys() | candidate.files.keys():
         try:
-            if _reserved(normalize_relative_path(path, "managed path")):
+            if reserved_project_namespace(
+                normalize_relative_path(path, "managed path")
+            ):
                 raise ScafValidationError("Path targets reserved project metadata.")
         except ScafValidationError as error:
             conflicts.setdefault(path, str(error))
