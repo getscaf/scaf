@@ -68,23 +68,23 @@ def _validate_copy_root(checkout: Path, copy_root: Path) -> None:
             raise ScafValidationError(f"Invalid template subdirectory '{relative}'.")
 
 
-class _ScafNamespace(dict):
-    """A context mapping whose template lookups must never expose dict methods."""
-
-
-def _scaf_namespace(value: object) -> object:
-    if isinstance(value, Mapping):
-        return _ScafNamespace(
-            {key: _scaf_namespace(item) for key, item in value.items()}
-        )
-    return value
-
-
-def _configure_parent_environment(environment: Environment) -> None:
+def _configure_parent_environment(environment: Environment, scaf: object) -> None:
     environment.undefined = StrictUndefined
     register_builtin_filters(environment)
-    getitem = environment.getitem
-    getattr = environment.getattr
+    native_getitem = environment.getitem
+    native_getattr = environment.getattr
+
+    # Hold references for the render lifetime so no tracked identity can be
+    # reused, while the namespace itself stays plain data for YAML/JSON filters.
+    namespace_maps: dict[int, Mapping] = {}
+
+    def track_maps(value: object) -> None:
+        if isinstance(value, Mapping) and id(value) not in namespace_maps:
+            namespace_maps[id(value)] = value
+            for child in value.values():
+                track_maps(child)
+
+    track_maps(scaf)
 
     def namespace_item(obj, key):
         try:
@@ -93,14 +93,14 @@ def _configure_parent_environment(environment: Environment) -> None:
             return environment.undefined(obj=obj, name=key)
 
     def parent_getitem(obj, key):
-        if isinstance(obj, _ScafNamespace):
+        if id(obj) in namespace_maps:
             return namespace_item(obj, key)
-        return getitem(obj, key)
+        return native_getitem(obj, key)
 
     def parent_getattr(obj, key):
-        if isinstance(obj, _ScafNamespace):
+        if id(obj) in namespace_maps:
             return namespace_item(obj, key)
-        return getattr(obj, key)
+        return native_getattr(obj, key)
 
     environment.getitem = parent_getitem
     environment.getattr = parent_getattr
@@ -175,22 +175,22 @@ class Copier81Compatibility:
             _validate_checkout(worker.template.local_abspath)
         except ScafValidationError as error:
             raise ScafValidationError(f"{owner}: {error}") from error
-        data = worker.data
         if parent_render:
             if worker.template.subdirectory != "template":
                 raise ScafValidationError("Parent _subdirectory must be 'template'.")
             checkout = worker.template.local_abspath
             copy_root = checkout / "template"
             _validate_copy_root(checkout, copy_root)
-            # Pin the cached property: even the per-file hooks consult it, and
-            # custom Jinja delimiters can turn the literal setting into markup.
+            # Pin both cached properties so custom Jinja delimiters cannot
+            # reinterpret the literal copy root or the reserved answers path.
             worker.template_copy_root = copy_root
-            _configure_parent_environment(worker.jinja_env)
-            if "scaf" in data:
-                data = {**data, "scaf": _scaf_namespace(data["scaf"])}
+            worker.answers_relpath = (
+                worker.answers_file or worker.template.answers_relpath
+            )
+            _configure_parent_environment(worker.jinja_env, worker.data.get("scaf"))
         worker._check_unsafe("copy")
         questions = worker.template.questions_data
-        unknown = data.keys() - questions.keys()
+        unknown = worker.data.keys() - questions.keys()
         if unknown and not (self._ignore_removed or resolved):
             names = ", ".join(repr(name) for name in sorted(unknown))
             raise ScafValidationError(f"{owner} has unknown questions: {names}")
@@ -206,7 +206,7 @@ class Copier81Compatibility:
             },
             init={
                 key: value
-                for key, value in data.items()
+                for key, value in worker.data.items()
                 if (key in questions or resolved) and key not in secret_defaults
             },
             last={

@@ -4,11 +4,18 @@ from jinja2 import Environment
 
 from .errors import ScafTemplateError
 
-_ATX_HEADING = re.compile(r"^ {0,3}(#{1,6})(?:[ \t]+|$)")
-_FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
+_ATX_HEADING = re.compile(r"^(#{1,6})(?:[ \t]+|$)")
+_FENCE = re.compile(
+    r"^[ \t]*(?P<list_marker>(?:[-+*]|[0-9]{1,9}[.)])[ \t]+)?"
+    r"(?P<marker>`{3,}|~{3,})(?P<tail>.*)$"
+)
 
 
 def section(content: str, heading: str, required: bool = True) -> str:
+    """Extract a column-zero ATX section, ignoring backtick and tilde fences.
+
+    Fences can open at any indentation, including after a list marker.
+    """
     lines = content.splitlines(keepends=True)
     fence = ""
     start = None
@@ -17,11 +24,16 @@ def section(content: str, heading: str, required: bool = True) -> str:
         line = line.rstrip("\r\n")
         marker = _FENCE.match(line)
         if fence:
-            if marker and marker[1].startswith(fence) and not marker[2].strip(" \t"):
+            if (
+                marker
+                and not marker["list_marker"]
+                and marker["marker"].startswith(fence)
+                and not marker["tail"].strip(" \t")
+            ):
                 fence = ""
             continue
-        if marker and (marker[1][0] == "~" or "`" not in marker[2]):
-            fence = marker[1]
+        if marker and (marker["marker"].startswith("~") or "`" not in marker["tail"]):
+            fence = marker["marker"]
             continue
         match = _ATX_HEADING.match(line)
         if not match:

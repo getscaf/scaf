@@ -31,6 +31,21 @@ def test_section_ignores_fenced_headings_before_and_inside_section(filters, fenc
     assert filters["section"](content, "## Build") == body
 
 
+@pytest.mark.parametrize("list_marker", ["-", "2."])
+def test_section_ignores_headings_in_list_fences(filters, list_marker):
+    text = (
+        f"{list_marker} ```markdown\n  ## Build\n## Build\nnot the section\n  ```\n"
+        "## Build\nRun make.\n## Install\nIgnore this."
+    )
+    assert filters["section"](text, "## Build") == "Run make."
+
+
+def test_section_only_recognizes_headings_at_column_zero(filters):
+    text = "  ## X\nnot the section\n## X\nkeep this\n  ## Indented\nkeep this too\n## Stop"
+    assert filters["section"](text, "## X") == "keep this\n  ## Indented\nkeep this too"
+    assert filters["section"]("  ## X\nnot the section", "## X", required=False) == ""
+
+
 def test_between_excludes_markers(filters):
     assert filters["between"](
         "pre<open> included </close>post", "<open>", "</close>"

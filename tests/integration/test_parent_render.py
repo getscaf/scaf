@@ -6,6 +6,7 @@ import sysconfig
 from pathlib import Path
 
 import pytest
+import yaml
 from support.copier_templates import create_copier_template
 from support.git_repositories import git
 
@@ -102,7 +103,31 @@ def test_parent_context_file_named_items_is_readable(parent_template, copier_tem
     assert result.files["file"].text == "actual file / actual file"
 
 
-@pytest.mark.parametrize("config", [{}, {"_answers_file": "native-answers.yml"}])
+def test_parent_context_round_trips_through_safe_yaml(parent_template):
+    source = parent_template(
+        {}, {"template/context.yml.jinja": "{{ scaf | to_nice_yaml }}"}
+    )
+    scaf = {
+        "children": {"python": {"paths": ["items"], "text": {"items": "content"}}},
+        "compose": {"required_paths": []},
+    }
+    result = render(source, context={"scaf": scaf})
+    assert yaml.safe_load(result.files["context.yml"].text) == scaf
+
+
+@pytest.mark.parametrize(
+    "config",
+    [
+        {},
+        {"_answers_file": "native-answers.yml"},
+        {
+            "_envops": {
+                "comment_start_string": "scaf-",
+                "comment_end_string": "-answers.",
+            }
+        },
+    ],
+)
 def test_parent_omits_copier_answers_output(parent_template, config):
     source = parent_template(
         {"label": "default", **config},
