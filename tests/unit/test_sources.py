@@ -244,6 +244,43 @@ def test_hidden_tracked_changes_are_dirty(tmp_path, repository, flag, change):
     assert git(repo, "ls-files", "-v", "--", filename) == flags_before
 
 
+def test_clean_sparse_worktree_resolves_to_complete_checkout(tmp_path, repository):
+    repo, _, _ = repository
+    omitted = "excluded/file\r\nname"
+    head = commit_files(
+        repo, {"kept/file": "kept\n", omitted: "committed\n"}, "sparse content"
+    )
+    git(repo, "sparse-checkout", "set", "--cone", "--sparse-index", "kept")
+    assert not (repo / omitted).exists()
+    assert git(repo, "status", "--porcelain") == ""
+    with ResolutionWorkspace(tmp_path / "workspace") as workspace:
+        source = workspace.resolve(str(repo), None, tmp_path)
+        assert source.commit == head
+        assert (source.root / omitted).read_text() == "committed\n"
+    assert not (repo / omitted).exists()
+
+    # A sparse omission must not hide edits to a file that is present.
+    tracked = repo / "kept/file"
+    git(repo, "update-index", "--assume-unchanged", "kept/file")
+    tracked.write_text("modified\n")
+    assert git(repo, "status", "--porcelain") == ""
+    with ResolutionWorkspace(tmp_path / "workspace") as workspace:
+        with pytest.raises(ScafResolveError, match="dirty"):
+            workspace.resolve(str(repo), None, tmp_path)
+
+
+def test_cleanliness_check_ignores_its_own_scratch_index(tmp_path, repository):
+    repo, _, head = repository
+    git(repo, "update-index", "--assume-unchanged", "scaf.yaml")
+    scratch = repo / "workspace"
+    with ResolutionWorkspace(scratch) as workspace:
+        source = workspace.resolve(str(repo), None, tmp_path)
+        assert source.commit == head
+        assert source.root.is_relative_to(scratch)
+    assert list(scratch.iterdir()) == []
+    assert git(repo, "status", "--porcelain") == ""
+
+
 @pytest.mark.parametrize("state", ["missing", "non-git", "unborn", "nested"])
 def test_rejects_local_paths_without_their_own_committed_tree(
     tmp_path, repository, state

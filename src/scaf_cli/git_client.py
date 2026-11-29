@@ -44,10 +44,9 @@ class GitClient:
             "--no-optional-locks",
             "status",
             "--porcelain",
-            "--untracked-files=all",
             "--ignore-submodules=none",
         )
-        if self._run(path, *status):
+        if self._run(path, *status, "--untracked-files=all"):
             return False
 
         entries = self._run(path, "ls-files", "-v", "-z").split("\0")
@@ -68,10 +67,43 @@ class GitClient:
             "-c",
             "core.ignoreStat=false",
         )
+        # In a sparse worktree, an absent skip-worktree entry is expected.
+        # Only carry those omissions over; any flagged file on disk is checked.
+        absent = [
+            entry[2:]
+            for entry in entries
+            if entry.startswith(("S ", "s ")) and not os.path.lexists(path / entry[2:])
+        ]
+        sparse = (
+            absent
+            and self._run(
+                path,
+                "config",
+                "--bool",
+                "--default=false",
+                "--get",
+                "core.sparseCheckout",
+            )
+            == "true"
+        )
         with TemporaryDirectory(dir=self._scratch_root) as scratch:
             index = Path(scratch) / "index"
             self._run(path, *config, "read-tree", "HEAD", index=index)
-            return not self._run(path, *config, *status, index=index)
+            if sparse:
+                self._run(
+                    path,
+                    *config,
+                    "update-index",
+                    "--skip-worktree",
+                    "-z",
+                    "--stdin",
+                    index=index,
+                    stdin="\0".join(absent) + "\0",
+                )
+            # Untracked files were covered before creating the scratch index.
+            return not self._run(
+                path, *config, *status, "--untracked-files=no", index=index
+            )
 
     def head(self, path: Path) -> str:
         # Unlike rev-parse HEAD, an exact lookup cannot fall back to a tag
@@ -113,7 +145,13 @@ class GitClient:
     def checkout(self, path: Path, commit: str) -> None:
         self._run(path, "checkout", "--detach", commit, "--")
 
-    def _run(self, path: Path | None, *args: str, index: Path | None = None) -> str:
+    def _run(
+        self,
+        path: Path | None,
+        *args: str,
+        index: Path | None = None,
+        stdin: str | None = None,
+    ) -> str:
         command = ["git", *args]
         where = f" in {str(path)!r}" if path is not None else ""
         env = {
@@ -130,14 +168,16 @@ class GitClient:
                 cwd=path,
                 env=env,
                 capture_output=True,
-                encoding="utf-8",
-                errors="surrogateescape",
+                input=(
+                    stdin.encode("utf-8", "surrogateescape")
+                    if stdin is not None
+                    else None
+                ),
                 check=True,
             )
         except subprocess.CalledProcessError as error:
-            raise ScafResolveError(
-                f"{command!r}{where}: {error.stderr.strip()}"
-            ) from error
+            stderr = error.stderr.decode("utf-8", "surrogateescape").strip()
+            raise ScafResolveError(f"{command!r}{where}: {stderr}") from error
         except (OSError, ValueError) as error:
             raise ScafResolveError(f"{command!r}{where}: {error}") from error
-        return result.stdout.removesuffix("\n")
+        return result.stdout.decode("utf-8", "surrogateescape").removesuffix("\n")
