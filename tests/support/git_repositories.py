@@ -4,16 +4,29 @@ from collections.abc import Mapping
 from pathlib import Path
 
 import pytest
+from plumbum import local
 
 
 @pytest.fixture
 def isolate_git_config(monkeypatch):
+    settings = {
+        "GIT_CONFIG_GLOBAL": os.devnull,
+        "GIT_CONFIG_NOSYSTEM": "1",
+        "GIT_ALLOW_PROTOCOL": "file",
+    }
     for key in os.environ:
         if key.startswith("GIT_"):
             monkeypatch.delenv(key)
-    monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
-    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
-    monkeypatch.setenv("GIT_ALLOW_PROTOCOL", "file")
+    for key, value in settings.items():
+        monkeypatch.setenv(key, value)
+
+    # Copier uses Plumbum's process environment snapshot for its Git commands.
+    with local.env():
+        for key in tuple(local.env.keys()):
+            if key.startswith("GIT_"):
+                local.env.pop(key)
+        local.env.update(settings)
+        yield
 
 
 def git(repo: Path, *args: str) -> str:

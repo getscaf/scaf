@@ -82,6 +82,22 @@
               }
             ],
             "countMatches": true
+          },
+          {
+            "files": [
+              "src/scaf_cli/version.py"
+            ],
+            "from": "__version__ = \"[^\"]+\"",
+            "to": "__version__ = \"${nextRelease.version}\"",
+            "results": [
+              {
+                "file": "src/scaf_cli/version.py",
+                "hasChanged": true,
+                "numMatches": 1,
+                "numReplacements": 1
+              }
+            ],
+            "countMatches": true
           }
         ]
       }
@@ -100,7 +116,8 @@
         "assets": [
           "package.json",
           "CHANGELOG.md",
-          "README.md"
+          "README.md",
+          "src/scaf_cli/version.py"
         ],
         "message": "chore(release): ${nextRelease.version} [skip ci]\n\n${nextRelease.notes}"
       }

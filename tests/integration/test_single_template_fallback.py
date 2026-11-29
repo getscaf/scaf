@@ -66,11 +66,14 @@ def copier_scratch(tmp_path, monkeypatch, isolate_git_config):
     scratch.mkdir()
     monkeypatch.setenv("TMPDIR", str(scratch))
     monkeypatch.setattr(tempfile, "tempdir", None)
-    # Copier's synthetic dirty-HEAD commit needs an identity in its clone.
-    for role in ("AUTHOR", "COMMITTER"):
-        monkeypatch.setenv(f"GIT_{role}_NAME", "Scaf Tests")
-        monkeypatch.setenv(f"GIT_{role}_EMAIL", "scaf-tests@example.invalid")
-    yield scratch
+    # Copier's synthetic dirty-HEAD commit uses Plumbum's environment.
+    with local.env(
+        GIT_AUTHOR_NAME="Scaf Tests",
+        GIT_AUTHOR_EMAIL="scaf-tests@example.invalid",
+        GIT_COMMITTER_NAME="Scaf Tests",
+        GIT_COMMITTER_EMAIL="scaf-tests@example.invalid",
+    ):
+        yield scratch
     assert not list(scratch.iterdir())
 
 

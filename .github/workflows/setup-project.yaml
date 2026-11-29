@@ -3,26 +3,47 @@ name: Create scaf project
 on: [push]
 
 jobs:
+  quality:
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: '3.12'
+      - name: Install ShellCheck
+        run: sudo apt-get update && sudo apt-get install --yes shellcheck
+      - name: Check application
+        run: |
+          uv sync --extra test --group dev
+          uv run pytest -q
+          shellcheck scaf install.sh
+          uv build
+          uv run pre-commit run --all-files
+
   setup:
     environment: dev
     runs-on: ubuntu-latest
 
     steps:
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: '3.12'
       - name: Install Requirements
         shell: bash
         run: |
           sudo apt-get update && sudo apt-get install --only-upgrade curl
           sudo apt-get update && sudo apt-get install --only-upgrade make
-          sudo apt-get update && sudo apt-get install --only-upgrade python3       
+          sudo apt-get update && sudo apt-get install --only-upgrade python3
           INSTALL_URL="https://raw.githubusercontent.com/sixfeetup/scaf/$GITHUB_REF_NAME/install.sh"
-          export SCAF_SCRIPT_BRANCH=$GITHUB_REF_NAME
+          export SCAF_SCRIPT_BRANCH="$GITHUB_REF_NAME"
           git config --global init.defaultBranch dev
           git config --global user.email "setup-project--install@example.com"
           git config --global user.name "CI CD install deps"
           echo "Downloading install script from $INSTALL_URL"
-          rm -f $HOME/.local/bin/scaf
+          rm -f "$HOME/.local/bin/scaf"
           echo "Installing scaf from $INSTALL_URL"
-          curl -sSL $INSTALL_URL | DEBUG=True bash
+          curl --fail --show-error --location "$INSTALL_URL" | DEBUG=True bash
 
       - name: Create Project with Scaf
         shell: bash
@@ -31,8 +52,8 @@ jobs:
           git config --global user.email "setup-project--create@example.com"
           git config --global user.name "CI CD Setup Project"
 
-          REPO_URL="https://github.com/sixfeetup/scaf-fullstack-temlate.git"
-          $HOME/.local/bin/scaf myproject --defaults --vcs-ref main $REPO_URL
+          REPO_URL="https://github.com/sixfeetup/scaf-fullstack-template.git"
+          "$HOME/.local/bin/scaf" myproject --defaults --vcs-ref main "$REPO_URL"
 
   test-nix-package:
     runs-on: ubuntu-latest
@@ -47,7 +68,9 @@ jobs:
           nix_path: nixpkgs=channel:nixos-25.05
 
       - name: Build scaf with Nix
-        run: nix-build
+        run: |
+          nix-build
+          nix build . --no-link
 
       - name: Test scaf installation
         run: |
@@ -71,3 +94,17 @@ jobs:
           # Verify the project was created
           test -d nixtest
           ls -la nixtest/
+
+  test-nix-stable-channel:
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Nix
+        uses: cachix/install-nix-action@v31
+        with:
+          nix_path: nixpkgs=channel:nixos-26.05
+      - name: Verify the pinned package from a newer channel
+        run: |
+          nix-build
+          nix-shell -p "(with import <nixpkgs> {}; callPackage ./. {})" --run "scaf --version"

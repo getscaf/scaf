@@ -1,24 +1,28 @@
-#!/bin/sh
+#!/usr/bin/env bash
+set -euo pipefail
 
-BRANCH=${SCAF_SCRIPT_BRANCH:-main}
-SCAF_SCRIPT_URL="https://raw.githubusercontent.com/sixfeetup/scaf/${BRANCH}/scaf"
-TEMP_DIR=$(mktemp -d 2>/dev/null || mktemp -d -t 'tmp') || {
-    printf '%s\n' "Failed to create a temporary directory." >&2
-    exit 1
+BRANCH="${SCAF_SCRIPT_BRANCH:-main}"
+PREFERRED_BIN_FOLDER="${PREFERRED_BIN_FOLDER:-${HOME:-}/.local/bin}"
+DESTINATION="$PREFERRED_BIN_FOLDER/scaf"
+
+# Use "name>=version" or just "name" if no version is required.
+dependencies=(bash 'curl>=7.8.0' 'make>=3.8' 'python3>=3.6' 'docker>=19.0' 'git>=2.0' 'rsync>=3.2.0')
+
+debug() {
+    if [ -n "${DEBUG:-}" ]; then
+        printf '%s\n' "$1"
+    fi
+    return 0
 }
-TEMP_DOWNLOAD="$TEMP_DIR/scaf"
-PREFERRED_BIN_FOLDER=${PREFERRED_BIN_FOLDER:-"${HOME}/.local/bin"}
-DESTINATION="${PREFERRED_BIN_FOLDER}/scaf"
-
-
-# These are dependencies that we depend on the user to have installed:
-dependencies="bash curl>=7.8.0 make>=3.8 python3>=3.6 docker>=19.0 git>=2.0 rsync>=3.2.0"
-# ^^ Must be in the format of "name>=version" or just "name" if no version is required.
 
 ensure_bin_folder() {
+  if [ -z "${HOME:-}" ]; then
+      printf '%s\n' 'HOME must be set before installing Scaf.' >&2
+      exit 1
+  fi
   if [ ! -d "$PREFERRED_BIN_FOLDER" ]; then
       echo "Creating $PREFERRED_BIN_FOLDER..."
-      mkdir -p $PREFERRED_BIN_FOLDER
+      mkdir -p -- "$PREFERRED_BIN_FOLDER"
   fi
   if [ ! -w "$PREFERRED_BIN_FOLDER" ]; then
       echo "You don't have write permission to $PREFERRED_BIN_FOLDER."
@@ -27,7 +31,7 @@ ensure_bin_folder() {
       exit 1
   fi
 
-  if [ -z "$PATH" ] || [ -z "$HOME" ] || ! echo $PATH | grep -qE ":?$PREFERRED_BIN_FOLDER:?"; then
+  if [[ ":${PATH:-}:" != *":$PREFERRED_BIN_FOLDER:"* ]]; then
       echo "Your PATH is missing $PREFERRED_BIN_FOLDER."
       echo "Please add the following line to your shell profile file (e.g. ~/.bashrc, ~/.zshrc, etc.)"
       echo "export PATH=\$PATH:$PREFERRED_BIN_FOLDER"
@@ -49,7 +53,7 @@ version_compare() {
 
     i=1
     for req in $required_parts; do
-        inst=$(echo "$installed_parts" | cut -d' ' -f$i)
+        inst=$(printf '%s\n' "$installed_parts" | cut -d' ' -f "$i")
         if [ "${inst:-0}" -lt "$req" ]; then
             return 1
         elif [ "${inst:-0}" -gt "$req" ]; then
@@ -61,34 +65,18 @@ version_compare() {
     return 0
 }
 
-version_satisfies() {
-    name="$1"
-    required="$2"
-
-    installed_version=$("$name" --version | grep -oE '[0-9]+(\.[0-9]+)+' | head -n 1)
-    if [ -z "$installed_version" ]; then
-        return 1
-    fi
-
-    if ! version_compare "$installed_version" "$required"; then
-        return 1
-    fi
-
-    return 0
-}
-
 check_top_level_dependencies() {
-    missing=""
-    for dep in $dependencies; do
-        name=$(echo "$dep" | cut -d'>' -f1)
-        version=$(echo "$dep" | grep -o '[0-9.]\+$')
+    local missing="" dep name version detected_version
+    for dep in "${dependencies[@]}"; do
+        name=${dep%%>=*}
+        version=${dep#*>=}
 
         if ! command_exists "$name"; then
             missing="$missing
 $name"
-        elif [ -n "$version" ]; then
-            if ! version_satisfies "$name" "$version"; then
-                detected_version=$("$name" --version | grep -oE '[0-9]+(\.[0-9]+)+' | head -n 1)
+        elif [ "$version" != "$dep" ]; then
+            detected_version=$("$name" --version 2>/dev/null | grep -oE '[0-9]+(\.[0-9]+)+' | head -n 1 || true)
+            if [ -z "$detected_version" ] || ! version_compare "$detected_version" "$version"; then
                 missing="$missing
 $name>=$version but found $detected_version"
             fi
@@ -183,15 +171,13 @@ $name>=$version but found $detected_version"
 }
 
 check_git_config() {
-    git config --get user.name > /dev/null 2>&1
-    if [ $? -ne 0 ]; then
+    if ! git config --get user.name > /dev/null 2>&1; then
         echo "Git user.name is not set. Please run:"
         echo "  git config --global user.name \"Your Name\""
         exit 1
     fi
 
-    git config --get user.email > /dev/null 2>&1
-    if [ $? -ne 0 ]; then
+    if ! git config --get user.email > /dev/null 2>&1; then
         echo "Git user.email is not set. Please run:"
         echo "  git config --global user.email \"your@email.com\""
         exit 1
@@ -221,18 +207,12 @@ detect_os_and_arch() {
             os_arch="unknown"
             ;;
     esac
-    echo $os_arch
+    printf '%s\n' "$os_arch"
 }
 
 move_to_bin_folder() {
-    DEST=${2:-$PREFERRED_BIN_FOLDER}
-    echo "Moving $1 to ${DEST}..."
-    # if the DEST folder is not writable, use sudo to move the file
-    if [ -w $DEST ]; then
-        mv $1 $DEST
-    else
-        sudo mv $1 $DEST
-    fi
+    echo "Moving $1 to $PREFERRED_BIN_FOLDER..."
+    mv -- "$1" "$PREFERRED_BIN_FOLDER/"
 }
 
 install_kubectl() {
@@ -243,17 +223,18 @@ install_kubectl() {
         "linux-amd64"|"darwin-amd64"|"darwin-arm64"|"linux-arm64")
             os=${os_arch%-*}
             arch=${os_arch#*-}
-            url="https://dl.k8s.io/release/$(curl -L -s https://dl.k8s.io/release/stable.txt)/bin/${os}/${arch}/kubectl"
-            curl -LO $url
-            chmod +x ./kubectl
-            move_to_bin_folder ./kubectl
+            version=$(curl --fail --show-error --location --silent https://dl.k8s.io/release/stable.txt)
+            url="https://dl.k8s.io/release/${version}/bin/${os}/${arch}/kubectl"
+            curl --fail --show-error --location --output "$TEMP_DIR/kubectl" "$url"
+            chmod +x "$TEMP_DIR/kubectl"
+            move_to_bin_folder "$TEMP_DIR/kubectl"
             ;;
         *)
             echo "Unsupported OS or architecture: $os_arch"
             exit 1
             ;;
     esac
-    kubectl version
+    kubectl version --client
 }
 
 install_kind() {
@@ -262,9 +243,9 @@ install_kind() {
 
     case $os_arch in
         "linux-amd64"|"darwin-amd64"|"darwin-arm64"|"linux-arm64"|"windows-amd64")
-        curl -Lo ./kind "https://kind.sigs.k8s.io/dl/v0.23.0/kind-$os_arch"
-        chmod +x ./kind
-        move_to_bin_folder ./kind
+        curl --fail --show-error --location --output "$TEMP_DIR/kind" "https://kind.sigs.k8s.io/dl/v0.23.0/kind-$os_arch"
+        chmod +x "$TEMP_DIR/kind"
+        move_to_bin_folder "$TEMP_DIR/kind"
         ;;
     *)
         echo "Unsupported OS or architecture: $os_arch"
@@ -276,13 +257,13 @@ install_kind() {
 
 install_tilt() {
     echo "Installing tilt..."
-    curl -fsSL https://raw.githubusercontent.com/tilt-dev/tilt/master/scripts/install.sh | bash
+    curl --fail --show-error --location --silent https://raw.githubusercontent.com/tilt-dev/tilt/master/scripts/install.sh | bash
     tilt version
 }
 
 install_uv() {
     echo "Installing uv..."
-    curl -LsSf https://astral.sh/uv/install.sh | sh
+    curl --fail --show-error --location --silent https://astral.sh/uv/install.sh | sh
     if command_exists uv; then
         echo "🎉 uv installed successfully 🎉"
         uv --version
@@ -293,45 +274,35 @@ install_uv() {
 }
 
 install_scaf() {
-    # Install/re-install scaf
-    if [ -f "$TEMP_DOWNLOAD" ]; then
-        rm $TEMP_DOWNLOAD
-    fi
-    # Download and install scaf
-    echo "Downloading scaf from $SCAF_SCRIPT_URL..."
-    curl -L $SCAF_SCRIPT_URL -o $TEMP_DOWNLOAD
-
-    if [ -f "$TEMP_DOWNLOAD" ]; then
-        chmod +x $TEMP_DOWNLOAD
-        echo "Moving scaf to $DESTINATION..."
-        move_to_bin_folder $TEMP_DOWNLOAD $(dirname $DESTINATION)
-        if [ -f "$DESTINATION" ]; then
-            echo "🎉 scaf installed successfully at $DESTINATION 🎉"
-        else
-            echo "🧨 Failed to move scaf to the destination. 🧨"
-            exit 1
-        fi
-    else
-        echo "🧨 Failed to download scaf. 🧨"
+    UV_TOOL_BIN_DIR="$PREFERRED_BIN_FOLDER" uv tool install --force "git+https://github.com/sixfeetup/scaf.git@${BRANCH}"
+    if [ ! -x "$DESTINATION" ]; then
+        printf '%s\n' "Scaf was not installed at $DESTINATION." >&2
         exit 1
     fi
+    echo "🎉 scaf installed successfully at $DESTINATION 🎉"
 }
 
 # Start the installation process
-echo "Installing scaf from $SCAF_SCRIPT_URL for the $BRANCH branch..."
-[ -n "$DEBUG" ] && echo "Ensuring bin folder exists"
+echo "Installing scaf from Git ref $BRANCH..."
+debug "Ensuring bin folder exists"
 ensure_bin_folder
-[ -n "$DEBUG" ] && echo "Checking top level dependencies"
+debug "Checking top level dependencies"
 check_top_level_dependencies
-[ -n "$DEBUG" ] && echo "Checking Git Config"
+debug "Checking Git Config"
 check_git_config
 
+TEMP_DIR=$(mktemp -d 2>/dev/null || mktemp -d -t 'tmp') || {
+    printf '%s\n' "Failed to create a temporary directory." >&2
+    exit 1
+}
+trap 'rm -rf -- "$TEMP_DIR"' EXIT
+
 for tool in kubectl kind tilt uv; do
-    if ! command_exists $tool; then
+    if ! command_exists "$tool"; then
         echo "$tool is not installed."
-        install_$tool
+        "install_$tool"
     else
-        [ -n "$DEBUG" ] && echo "$tool is already installed."
+        debug "$tool is already installed."
     fi
 done
 

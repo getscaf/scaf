@@ -1,156 +1,167 @@
-"""Run the isolated installer tests with: python3 -m unittest discover -s tests -v."""
-
 import os
 import shlex
 import shutil
 import subprocess
-import tempfile
-import unittest
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[1]
-SHELLS = list(dict.fromkeys(["/bin/bash", "/bin/sh", shutil.which("dash")]))
+import pytest
+
+INSTALLER = Path(__file__).resolve().parents[1] / "install.sh"
 
 
-class InstallTests(unittest.TestCase):
-    def setUp(self):
-        self.temp = tempfile.TemporaryDirectory(prefix="scaf-install-test-")
-        self.addCleanup(self.temp.cleanup)
-        self.root = Path(self.temp.name)
-        self.bin = self.root / "bin"
-        self.bin.mkdir()
-        (self.root / "tmp").mkdir()
-        self.download_log = self.root / "downloads"
-        self.env = {
-            "HOME": str(self.root),
-            "PATH": str(self.bin),
-            "PREFERRED_BIN_FOLDER": str(self.bin),
-            "TMPDIR": str(self.root / "tmp"),
-            "GIT_CONFIG_GLOBAL": str(self.root / "gitconfig"),
-            "GIT_CONFIG_NOSYSTEM": "1",
-            "SCAF_TEST_DOWNLOAD_LOG": str(self.download_log),
-            "SCAF_TEST_SOURCE": str(ROOT / "scaf"),
-        }
-        for command in (
-            "chmod",
-            "cp",
-            "cut",
-            "dirname",
-            "grep",
-            "head",
-            "mkdir",
-            "mktemp",
-            "mv",
-            "tr",
-            "uname",
-        ):
-            self.bin.joinpath(command).symlink_to(shutil.which(command))
-        for command, version in {
-            "bash": "3.2.57",
-            "curl": "8.0.0",
-            "make": "4.0",
-            "python3": "3.6.0",
-            "docker": "20.0.0",
-            "git": "2.40.0",
-            "rsync": "3.2.0",
-        }.items():
-            self.version(command, version)
-        self.command(
-            "curl",
-            'if [ "$1" = "--version" ]; then\n'
-            "    printf '%s\\n' 'curl 8.0.0'\n"
-            "    exit 0\n"
-            "fi\n"
-            'printf \'%s\\n\' "$*" >> "$SCAF_TEST_DOWNLOAD_LOG"\n'
-            'while [ "$#" -gt 0 ]; do\n'
-            '    if [ "$1" = "-o" ]; then\n'
-            '        cp "$SCAF_TEST_SOURCE" "$2"\n'
-            "        exit $?\n"
-            "    fi\n"
-            "    shift\n"
-            "done\n"
-            "exit 1\n",
-        )
-        for command in ("kubectl", "kind", "tilt", "uv"):
-            self.command(command, "exit 0\n")
-
-    def command(self, name, body):
-        path = self.bin / name
-        path.write_text("#!/bin/sh\n" + body)
-        path.chmod(0o755)
-
-    def version(self, name, version):
-        self.command(name, "printf '%s\\n' " + shlex.quote(name + " " + version) + "\n")
-
-    def run_installer(self, shell):
-        return subprocess.run(
-            [shell, str(ROOT / "install.sh")],
-            cwd=self.root,
-            env=self.env,
-            capture_output=True,
-            text=True,
-            timeout=10,
-        )
-
-    def assert_dependency_failure(self, result, records, instructions):
-        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
-        self.assertEqual(result.stderr, "")
-        self.assertNotIn("\\n", result.stdout)
-        summary = result.stdout.split("Please install", 1)[0].splitlines()
-        for record in records:
-            self.assertEqual(summary.count(record), 1, result.stdout)
-        for instruction in instructions:
-            self.assertIn(instruction, result.stdout)
-        self.assertFalse(self.download_log.exists(), result.stdout)
-        self.assertFalse((self.bin / "scaf").exists())
-
-    def test_accepts_bash_3_2(self):
-        for shell in filter(None, SHELLS):
-            with self.subTest(shell=shell):
-                result = self.run_installer(shell)
-                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-                self.assertEqual(result.stderr, "")
-                self.assertIn("All top-level dependencies are installed", result.stdout)
-                self.assertTrue(self.download_log.exists())
-                installed = self.bin / "scaf"
-                self.assertEqual(installed.read_bytes(), (ROOT / "scaf").read_bytes())
-                self.assertTrue(os.access(installed, os.X_OK))
-                installed.unlink()
-                self.download_log.unlink()
-
-    def test_multiple_missing_commands(self):
-        for command in ("bash", "python3"):
-            (self.bin / command).unlink()
-        for shell in filter(None, SHELLS):
-            with self.subTest(shell=shell):
-                self.assert_dependency_failure(
-                    self.run_installer(shell),
-                    ["bash", "python3"],
-                    ["brew install bash", "brew install python"],
-                )
-
-    def test_multiple_outdated_commands(self):
-        self.version("make", "3.7")
-        self.version("rsync", "2.6.9")
-        for shell in filter(None, SHELLS):
-            with self.subTest(shell=shell):
-                self.assert_dependency_failure(
-                    self.run_installer(shell),
-                    ["make>=3.8 but found 3.7", "rsync>=3.2.0 but found 2.6.9"],
-                    ["brew install make", "brew install rsync"],
-                )
-
-    def test_missing_and_outdated_commands(self):
-        (self.bin / "python3").unlink()
-        self.version("rsync", "2.6.9")
-        for shell in filter(None, SHELLS):
-            with self.subTest(shell=shell):
-                self.assert_dependency_failure(
-                    self.run_installer(shell),
-                    ["python3", "rsync>=3.2.0 but found 2.6.9"],
-                    ["brew install python", "brew install rsync"],
-                )
+def stub(path, body):
+    path.write_text(f"#!{shutil.which('bash')}\n" + body)
+    path.chmod(0o755)
 
 
-if __name__ == "__main__":
-    unittest.main()
+def stub_version(bin_dir, command, version):
+    stub(bin_dir / command, f"printf '%s\\n' {shlex.quote(f'{command} {version}')}\n")
+
+
+@pytest.fixture
+def installer_env(tmp_path):
+    home = tmp_path / "home"
+    home.mkdir()
+    # Separate the preinstalled tools from the user-selected destination.
+    tools = tmp_path / "existing tools"
+    tools.mkdir()
+    destination = home / "custom bin"
+    env = {
+        "HOME": str(home),
+        "PATH": os.pathsep.join(map(str, (tools, destination))),
+        "PREFERRED_BIN_FOLDER": str(destination),
+        "UV_TOOL_DIR": str(home / "tool storage"),
+        "SCAF_SCRIPT_BRANCH": "custom/ref",
+        "SCAF_TEST_UV_LOG": str(tmp_path / "uv.log"),
+        "SCAF_TEST_KUBECTL": str(tmp_path / "kubectl-download"),
+    }
+    for command in (
+        "bash",
+        "chmod",
+        "cp",
+        "cut",
+        "grep",
+        "head",
+        "mkdir",
+        "mktemp",
+        "mv",
+        "rm",
+        "tr",
+        "uname",
+    ):
+        (tools / command).symlink_to(shutil.which(command))
+    for command, version in {
+        "make": "4.0",
+        "python3": "3.6.0",
+        "docker": "20.0.0",
+        "rsync": "3.2.0",
+    }.items():
+        stub_version(tools, command, version)
+    stub(tools / "git", "[ \"$1\" = config ] || printf 'git 2.40.0\\n'\n")
+    stub(
+        tools / "curl",
+        """case "$*" in
+    --version) printf 'curl 8.0.0\\n'; exit 0 ;;
+    *release/stable.txt) printf 'v1.2.3\\n'; exit 0 ;;
+    */bin/*/kubectl*) source="$SCAF_TEST_KUBECTL" ;;
+    *) exit 1 ;;
+esac
+while [ "$#" -gt 1 ]; do
+    if [ "$1" = "-o" ] || [ "$1" = "--output" ]; then
+        cp "$source" "$2"
+        exit $?
+    fi
+    shift
+done
+exit 1
+""",
+    )
+    stub(Path(env["SCAF_TEST_KUBECTL"]), '[ "$*" = "version --client" ]\n')
+    stub(tools / "kubectl", "exit 1\n")
+    for command in ("kind", "tilt"):
+        stub(tools / command, "exit 0\n")
+    stub(
+        tools / "uv",
+        """set -eu
+printf '%s\\n' "$UV_TOOL_BIN_DIR" "$UV_TOOL_DIR" "$@" > "$SCAF_TEST_UV_LOG"
+mkdir -p "$UV_TOOL_BIN_DIR"
+printf '#!/bin/sh\\n' > "$UV_TOOL_BIN_DIR/scaf"
+chmod +x "$UV_TOOL_BIN_DIR/scaf"
+""",
+    )
+    return env, tools, destination
+
+
+def run_installer(env, cwd):
+    return subprocess.run(
+        [shutil.which("bash"), str(INSTALLER)],
+        cwd=cwd,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=10,
+    )
+
+
+@pytest.mark.parametrize(
+    ("debug", "bootstrap_kubectl"), [(None, False), ("1", False), (None, True)]
+)
+def test_installer_maps_preferred_bin_directory_and_installs_selected_ref(
+    debug, bootstrap_kubectl, installer_env, tmp_path
+):
+    env, tools, destination = installer_env
+    if debug is not None:
+        env["DEBUG"] = debug
+    if bootstrap_kubectl:
+        (tools / "kubectl").unlink()
+
+    result = run_installer(env, tmp_path)
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert Path(env["SCAF_TEST_UV_LOG"]).read_text().splitlines() == [
+        str(destination),
+        str(Path(env["HOME"]) / "tool storage"),
+        "tool",
+        "install",
+        "--force",
+        "git+https://github.com/sixfeetup/scaf.git@custom/ref",
+    ]
+    assert (destination / "scaf").is_file()
+    assert os.access(destination / "scaf", os.X_OK)
+    assert not (Path(env["HOME"]) / ".local" / "bin" / "scaf").exists()
+    if bootstrap_kubectl:
+        assert (destination / "kubectl").is_file()
+    assert ("Ensuring bin folder exists" in result.stdout) == (debug is not None)
+
+
+@pytest.mark.parametrize(
+    ("missing", "outdated", "expected"),
+    [
+        (("bash", "python3"), {}, ["bash", "python3"]),
+        (
+            (),
+            {"make": "3.7", "rsync": "2.6.9"},
+            ["make>=3.8 but found 3.7", "rsync>=3.2.0 but found 2.6.9"],
+        ),
+        (("python3",), {"rsync": "2.6.9"}, ["python3", "rsync>=3.2.0 but found 2.6.9"]),
+        ((), {"docker": "unknown"}, ["docker>=19.0 but found "]),
+    ],
+)
+def test_installer_reports_all_missing_or_outdated_dependencies(
+    missing, outdated, expected, installer_env, tmp_path
+):
+    env, tools, destination = installer_env
+    for command in missing:
+        (tools / command).unlink()
+    for command, version in outdated.items():
+        stub_version(tools, command, version)
+
+    result = run_installer(env, tmp_path)
+
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert not result.stderr
+    summary = result.stdout.split("Please install", 1)[0].splitlines()
+    for record in expected:
+        assert summary.count(record) == 1, result.stdout
+    assert not Path(env["SCAF_TEST_UV_LOG"]).exists()
+    assert not (destination / "scaf").exists()

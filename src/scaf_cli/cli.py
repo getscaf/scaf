@@ -6,7 +6,8 @@ from collections.abc import Sequence
 from pathlib import Path
 
 from .create import CreateOptions, create_project
-from .errors import ScafError
+from .errors import ScafError, ScafValidationError
+from .legacy import normalize_legacy_argv, run_maintenance
 from .preview import PreviewOptions, preview_parent
 from .reports import format_preview, format_status, format_validation
 from .status import status_project
@@ -18,6 +19,13 @@ from .version import __version__
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="scaf")
     parser.add_argument("--version", action="version", version=f"scaf {__version__}")
+    maintenance = parser.add_mutually_exclusive_group()
+    maintenance.add_argument(
+        "--upgrade", action="store_true", help="Upgrade Scaf with uv"
+    )
+    maintenance.add_argument(
+        "--uninstall", action="store_true", help="Uninstall Scaf with uv"
+    )
     commands = parser.add_subparsers(dest="command")
 
     create = commands.add_parser("create")
@@ -53,9 +61,16 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv: Sequence[str] | None = None) -> int:
     parser = build_parser()
-    args = parser.parse_args(argv)
     try:
-        if args.command is None:
+        invocation = normalize_legacy_argv(sys.argv[1:] if argv is None else argv)
+        args = parser.parse_args(invocation.argv)
+        if args.upgrade or args.uninstall:
+            if args.command is not None:
+                raise ScafValidationError(
+                    "Use --upgrade or --uninstall without a command."
+                )
+            run_maintenance(upgrade=args.upgrade)
+        elif args.command is None:
             parser.print_help()
         elif args.command == "create":
             create_project(
@@ -65,7 +80,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                     args.vcs_ref,
                     args.answers_file,
                     args.defaults,
-                    {},
+                    invocation.injected_answers,
                 ),
                 Path.cwd(),
             )
