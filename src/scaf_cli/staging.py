@@ -2,6 +2,7 @@ import errno
 import os
 import secrets
 import stat
+import sys
 from collections.abc import Callable, Mapping
 from pathlib import Path
 
@@ -12,6 +13,11 @@ from .managed_paths import require_safe_ancestors
 from .state_files import ProjectState, managed_state_path, write_project_state
 
 _DIRECTORY_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+_PARENT_FLAGS = (
+    getattr(os, "O_PATH", os.O_RDONLY) | os.O_DIRECTORY | os.O_NOFOLLOW
+    if sys.platform == "linux"
+    else _DIRECTORY_FLAGS
+)
 
 
 def write_candidate(
@@ -107,6 +113,24 @@ def _remove_staging(name: str, parent_fd: int, expected: os.stat_result) -> None
         os.close(fd)
 
 
+def _verify_render_paths(
+    staging_root: Path, destination: Path, parent_fd: int, expected: os.stat_result
+) -> None:
+    # The renderer writes by pathname, but commit and cleanup use pinned descriptors.
+    parent = staging_root.parent
+    message = (
+        f"Cannot rename '{staging_root}' to '{destination}': "
+        f"staging directory or resolved parent '{parent}' changed during rendering."
+    )
+    try:
+        stage_matches = os.path.samestat(staging_root.lstat(), expected)
+        parent_matches = os.path.samestat(parent.lstat(), os.fstat(parent_fd))
+    except OSError as error:
+        raise ScafTransactionError(message) from error
+    if not (stage_matches and parent_matches):
+        raise ScafTransactionError(message)
+
+
 def stage_create(destination: Path, render: Callable[[Path], None]) -> None:
     """Give the caller an isolated sibling to build and finalize before commit."""
     if "\x00" in str(destination):
@@ -117,7 +141,7 @@ def stage_create(destination: Path, render: Callable[[Path], None]) -> None:
     parent_error = f"Destination parent '{destination.parent}' is not a directory."
     try:
         parent = destination.parent.resolve(strict=True)
-        parent_fd = os.open(parent, _DIRECTORY_FLAGS)
+        parent_fd = os.open(parent, _PARENT_FLAGS)
     except (OSError, RuntimeError) as error:
         raise ScafValidationError(parent_error) from error
 
@@ -140,6 +164,7 @@ def stage_create(destination: Path, render: Callable[[Path], None]) -> None:
             staging_root = parent / name
             try:
                 render(staging_root)
+                _verify_render_paths(staging_root, destination, parent_fd, expected)
                 commit_create(staging_root, destination, parent_fd=parent_fd)
             except BaseException as error:
                 try:

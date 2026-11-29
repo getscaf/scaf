@@ -223,21 +223,58 @@ def test_commit_stays_under_resolved_parent_when_alias_is_retargeted(tmp_path):
     assert (parent / "project/bin/tool").read_bytes() == b"\x00\xff\r\n"
 
 
-@pytest.mark.skipif(sys.platform != "linux", reason="requires renameat2")
-def test_linux_commit_stays_under_pinned_parent_after_rename(tmp_path):
-    parent = tmp_path / "parent"
+@pytest.mark.parametrize(
+    "move_before_write", [True, False], ids=["before-write", "after-write"]
+)
+def test_create_rejects_replaced_resolved_parent(tmp_path, move_before_write):
+    parent = tmp_path.resolve() / "parent"
     parent.mkdir()
     moved = tmp_path / "moved"
+    destination = parent / "project"
+    keep = parent / "keep"
+    staging_root = None
 
     def render(root):
-        _render(root)
+        nonlocal staging_root
+        staging_root = root
+        if not move_before_write:
+            _render(root)
         parent.rename(moved)
         parent.mkdir()
+        keep.write_bytes(b"not staged")
+        if move_before_write:
+            _render(root)
 
-    staging.stage_create(parent / "project", render)
-    assert list(parent.iterdir()) == []
-    assert list(moved.iterdir()) == [moved / "project"]
-    assert (moved / "project/bin/tool").read_bytes() == b"\x00\xff\r\n"
+    with pytest.raises(ScafTransactionError) as raised:
+        staging.stage_create(destination, render)
+    assert staging_root is not None
+    assert str(staging_root) in str(raised.value)
+    assert str(destination) in str(raised.value)
+    assert list(moved.iterdir()) == []
+    assert keep.read_bytes() == b"not staged"
+    if move_before_write:
+        assert set(parent.iterdir()) == {keep, staging_root}
+        assert (staging_root / "bin/tool").read_bytes() == b"\x00\xff\r\n"
+        assert (staging_root / ".scaf/state.json").is_file()
+    else:
+        assert list(parent.iterdir()) == [keep]
+
+
+@pytest.mark.skipif(
+    sys.platform != "linux" or not hasattr(os, "O_PATH"), reason="requires Linux O_PATH"
+)
+@pytest.mark.skipif(os.geteuid() == 0, reason="root can read mode 0300 directories")
+def test_create_in_write_search_only_parent(tmp_path):
+    parent = tmp_path / "parent"
+    parent.mkdir()
+    destination = parent / "project"
+    parent.chmod(0o300)
+    try:
+        staging.stage_create(destination, _render)
+    finally:
+        parent.chmod(0o700)
+    assert list(parent.iterdir()) == [destination]
+    assert (destination / "bin/tool").read_bytes() == b"\x00\xff\r\n"
 
 
 def test_state_error_removes_staging(tmp_path):
