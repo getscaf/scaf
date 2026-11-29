@@ -1,0 +1,513 @@
+import hashlib
+import stat
+import sys
+import sysconfig
+import tempfile
+from pathlib import Path
+from shutil import which
+
+import pytest
+import yaml
+from support.copier_templates import create_copier_template
+from support.git_repositories import git
+
+from scaf_cli.cli import main
+from scaf_cli.state_files import load_project_state
+
+pytestmark = pytest.mark.filterwarnings(
+    "ignore:GitWildMatchPattern .* is deprecated:DeprecationWarning:pathspec"
+)
+
+
+@pytest.fixture
+def parent(tmp_path, isolate_git_config):
+    def make(*, config=None, files=None, dependencies=(), compose=None):
+        return create_copier_template(
+            tmp_path / "parent",
+            {"_subdirectory": "template", **(config or {})},
+            {
+                "scaf.yaml": yaml.safe_dump(
+                    {"dependencies": list(dependencies), "compose": compose or {}}
+                ),
+                "template/name.jinja": "{{ _folder_name }}",
+                **(files or {}),
+            },
+        )
+
+    return make
+
+
+def assert_cli_error(capsys, args, error_class, text):
+    assert main(args) == 2
+    stderr = capsys.readouterr().err
+    assert f"{error_class}: " in stderr
+    assert text in stderr
+    assert "Traceback" not in stderr
+
+
+@pytest.fixture
+def resolution_scratch(tmp_path, monkeypatch):
+    root = tmp_path / "temporary"
+    root.mkdir()
+    monkeypatch.setenv("TMPDIR", str(root))
+    monkeypatch.setattr(tempfile, "tempdir", None)
+    yield
+    assert not list(root.iterdir())
+
+
+@pytest.mark.usefixtures("resolution_scratch")
+def test_create_composes_three_children_and_persists_state(
+    parent, tmp_path, monkeypatch
+):
+    one = create_copier_template(
+        tmp_path / "first",
+        {
+            "label": {"type": "str"},
+            "mapped_secret": {"type": "str"},
+            "child_secret": {"default": "child-only", "secret": True},
+            "_jinja_extensions": ["jinja2.ext.do"],
+            "_tasks": [[sys.executable, "-c", "raise SystemExit('child task ran')"]],
+        },
+        {
+            "README.md.jinja": "{% set v = [] %}{% do v.append(label) %}{{ v[0] }}",
+            "joined": "one",
+            "choice": "wrong",
+            "exclude-me": "discard",
+            "suppress-me": "not selected",
+            "run": "#!/bin/sh\n",
+        },
+    )
+    (one / "run").chmod(0o755)
+    git(one, "add", "run")
+    git(one, "commit", "-m", "Make executable")
+    two = create_copier_template(
+        tmp_path / "second", {}, {"joined": "two", "choice": "prefer me"}
+    )
+    three = create_copier_template(tmp_path / "third", {}, {"joined": "three"})
+    (three / "binary").write_bytes(b"\x00\xff")
+    git(three, "add", "binary")
+    git(three, "commit", "-m", "Add binary")
+    git(two, "tag", "v2.0.0")
+    source = parent(
+        config={
+            "label": "unused-default",
+            "token": {"default": "parent-only", "secret": True},
+            "_jinja_extensions": ["jinja2.ext.do"],
+        },
+        files={
+            "template/README.md.jinja": (
+                "{% set v = [] %}{% do v.append(scaf.children.first.text['README.md']) %}"
+                "{{ _folder_name }}: {{ v[0] }}"
+            )
+        },
+        dependencies=(
+            {
+                "name": "first",
+                "repo": "../first",
+                "answers": {"label": "{{ label }}", "mapped_secret": "{{ token }}"},
+                "exclude": ["exclude-me"],
+                "suppress": ["README.md", "suppress-me"],
+                "context": ["README.md"],
+            },
+            {"name": "second", "repo": "../second", "ref": "v2.0.0"},
+            {"name": "third", "repo": "../third"},
+        ),
+        compose={
+            "README.md": {"strategy": "render"},
+            "choice": {"strategy": "prefer", "source": "second"},
+            "joined": {
+                "strategy": "concat",
+                "sources": ["third", "first", "second"],
+                "separator": "|",
+            },
+        },
+    )
+    (tmp_path / "answers.yml").write_text("label: customized\n")
+    monkeypatch.chdir(tmp_path)
+    assert (
+        main(
+            [
+                "create",
+                "parent",
+                "project",
+                "--defaults",
+                "--answers-file",
+                "answers.yml",
+            ]
+        )
+        == 0
+    )
+    destination = tmp_path / "project"
+    outputs = {
+        "README.md": (b"project: customized", "render", (), False, "text"),
+        "binary": (b"\x00\xff", "child", ("third",), False, "binary"),
+        "choice": (b"prefer me", "prefer", ("second",), False, "text"),
+        "joined": (
+            b"three|one|two",
+            "concat",
+            ("third", "first", "second"),
+            False,
+            "text",
+        ),
+        "name": (b"project", "parent", (), False, "text"),
+        "run": (b"#!/bin/sh\n", "child", ("first",), True, "text"),
+    }
+    assert {item.name for item in destination.iterdir()} == {".scaf", *outputs}
+    state = load_project_state(destination)
+    assert state.answers == {
+        "parent": {"label": "customized"},
+        "first": {"label": "customized"},
+        "second": {},
+        "third": {},
+    }
+    assert state.manifest["parent"] == {"repo": str(source), "requested_ref": None}
+    assert state.manifest["dependencies"][0]["repo"] == "../first"
+    assert state.lock["parent"]["commit"] == git(source, "rev-parse", "HEAD")
+    assert state.lock["children"]["second"] == {
+        "repo": str(two),
+        "requested_ref": "v2.0.0",
+        "selector_kind": "tag",
+        "selected_ref": "v2.0.0",
+        "commit": git(two, "rev-parse", "HEAD"),
+    }
+    assert {name: lock["commit"] for name, lock in state.lock["children"].items()} == {
+        name: git(repo, "rev-parse", "HEAD")
+        for name, repo in zip(("first", "second", "third"), (one, two, three))
+    }
+    assert [record.path for record in state.files] == sorted(outputs)
+    for record in state.files:
+        content, owner, sources, executable, kind = outputs[record.path]
+        path = destination / record.path
+        assert path.read_bytes() == content
+        assert (record.owner, record.sources, record.executable, record.kind) == (
+            owner,
+            sources,
+            executable,
+            kind,
+        )
+        assert record.mode == stat.S_IMODE(path.stat().st_mode)
+        assert bool(record.mode & 0o111) is executable
+        assert record.sha256 == hashlib.sha256(content).hexdigest()
+
+
+@pytest.mark.parametrize(
+    "problem",
+    [
+        "invalid-manifest",
+        "non-git",
+        "dirty",
+        "missing-config",
+        "missing-subdirectory",
+        "other-subdirectory",
+    ],
+)
+def test_compose_dispatch_errors_never_run_templates(problem, parent, tmp_path, capsys):
+    task = [
+        sys.executable,
+        "-c",
+        f"from pathlib import Path; Path({str(tmp_path / 'task-ran')!r}).touch()",
+    ]
+    if problem == "non-git":
+        source = tmp_path / "non-git"
+        source.mkdir()
+        (source / "scaf.yaml").write_text("dependencies: []\n")
+    elif problem == "dirty":
+        source = create_copier_template(tmp_path / "dirty", {"_tasks": [task]})
+        (source / "scaf.yaml").write_text("dependencies: []\n")
+    elif problem == "missing-config":
+        source = parent()
+        git(source, "rm", "copier.yaml")
+        git(source, "commit", "-m", "Remove configuration")
+    elif problem == "missing-subdirectory":
+        source = create_copier_template(
+            tmp_path / "no-subdir",
+            {"_tasks": [task]},
+            {"scaf.yaml": "dependencies: []\n"},
+        )
+    else:
+        source = parent(
+            config={
+                "_tasks": [task],
+                **(
+                    {"_subdirectory": "other"}
+                    if problem == "other-subdirectory"
+                    else {}
+                ),
+            },
+            files=(
+                {"scaf.yaml": "dependencies: {"}
+                if problem == "invalid-manifest"
+                else None
+            ),
+        )
+    expectations = {
+        "invalid-manifest": ("ScafValidationError", "scaf.yaml"),
+        "non-git": ("ScafResolveError", "Git"),
+        "dirty": ("ScafResolveError", "dirty"),
+        "missing-config": ("ScafValidationError", "copier.yaml"),
+        "missing-subdirectory": ("ScafValidationError", "_subdirectory: template"),
+        "other-subdirectory": ("ScafValidationError", "_subdirectory: template"),
+    }
+    destination = tmp_path / "output"
+    assert_cli_error(
+        capsys,
+        ["create", str(source), str(destination), "--defaults"],
+        *expectations[problem],
+    )
+    assert not (tmp_path / "task-ran").exists()
+    assert not destination.exists()
+
+
+def test_ref_adding_or_removing_manifest_selects_pipeline(parent, tmp_path):
+    source = parent()
+    git(source, "branch", "compose")
+    git(source, "rm", "scaf.yaml")
+    git(source, "commit", "-m", "Remove manifest")
+    for ref in ("main", "compose"):
+        destination = tmp_path / ref
+        assert (
+            main(
+                [
+                    "create",
+                    str(source),
+                    str(destination),
+                    "--defaults",
+                    "--vcs-ref",
+                    ref,
+                ]
+            )
+            == 0
+        )
+        assert (destination / "name").read_text() == ref
+        assert (destination / ".scaf").is_dir() is (ref == "compose")
+
+
+def test_parent_task_runs_once_after_state_in_staging_and_keeps_pre_task_hash(
+    parent, tmp_path, monkeypatch
+):
+    scripts = Path(sysconfig.get_path("scripts"))
+    git_only = tmp_path / "bin"
+    git_only.mkdir()
+    (git_only / "git").symlink_to(which("git"))
+    monkeypatch.setenv("PATH", str(git_only))
+    assert all((scripts / tool).is_file() for tool in ("black", "isort"))
+    command = """
+from pathlib import Path
+assert Path.cwd().name.startswith('.output.scaf-')
+assert Path('.scaf/state.json').is_file()
+assert Path('name').read_text() == '{{ _folder_name }}' == 'output'
+with Path('created').open('x') as f:
+    f.write('unmanaged')
+Path('name').write_text('changed')
+"""
+    source = parent(
+        config={
+            "_tasks": [
+                [sys.executable, "-c", command],
+                ["black", "--version"],
+                ["isort", "--version"],
+            ]
+        }
+    )
+    destination = tmp_path / "output"
+    assert main(["create", str(source), str(destination), "--defaults"]) == 0
+    assert (destination / "created").read_text() == "unmanaged"
+    assert (destination / "name").read_text() == "changed"
+    (record,) = load_project_state(destination).files
+    assert record.path == "name"
+    assert record.sha256 == hashlib.sha256(b"output").hexdigest()
+    assert (
+        record.sha256 != hashlib.sha256((destination / "name").read_bytes()).hexdigest()
+    )
+
+
+@pytest.mark.parametrize("mutation", ["content", "remove", "add", "mode", "symlink"])
+def test_metadata_changes_abort_create(parent, tmp_path, capsys, mutation):
+    operation = {
+        "content": "p.write_text('changed')",
+        "remove": "p.unlink()",
+        "add": "p.with_name('extra').mkdir()",
+        "mode": "p.chmod(p.stat().st_mode ^ 0o100)",
+        "symlink": "p.rename('copy'); p.symlink_to('../copy')",
+    }[mutation]
+    source = parent(
+        config={
+            "_tasks": [
+                [
+                    sys.executable,
+                    "-c",
+                    f"from pathlib import Path; p=Path('.scaf/state.json'); {operation}",
+                ]
+            ]
+        }
+    )
+    destination = tmp_path / "output"
+    assert_cli_error(
+        capsys,
+        ["create", str(source), str(destination), "--defaults"],
+        "ScafTemplateError",
+        ".scaf/",
+    )
+    assert not destination.exists()
+    assert not list(tmp_path.glob(".output.scaf-*"))
+
+
+@pytest.mark.usefixtures("resolution_scratch")
+@pytest.mark.parametrize("failure", [None, "compose", "task"])
+def test_workspace_cleanup_and_task_failure_boundary(parent, tmp_path, capsys, failure):
+    outside = tmp_path / "outside"
+    command = f"from pathlib import Path; Path({str(outside)!r}).touch()"
+    if failure == "task":
+        command += "; raise SystemExit(17)"
+    source = parent(
+        config={"_tasks": [[sys.executable, "-c", command]]},
+        compose={"missing": {"strategy": "render"}} if failure == "compose" else None,
+    )
+    destination = tmp_path / "output"
+    args = ["create", str(source), str(destination), "--defaults", "--vcs-ref", "HEAD"]
+    if failure == "compose":
+        assert_cli_error(capsys, args, "ScafValidationError", "missing")
+    elif failure == "task":
+        assert_cli_error(capsys, args, "ScafTemplateError", "exit status 17")
+    else:
+        assert main(args) == 0
+    assert destination.exists() is (failure is None)
+    assert outside.exists() is (failure != "compose")
+    assert not list(tmp_path.glob(".output.scaf-*"))
+
+
+def test_existing_destination_stops_before_source_and_answers(tmp_path, capsys):
+    destination = tmp_path / "existing"
+    destination.symlink_to("absent")
+    assert_cli_error(
+        capsys,
+        [
+            "create",
+            str(tmp_path / "no-source"),
+            str(destination),
+            "--answers-file",
+            str(tmp_path / "no-answers"),
+        ],
+        "ScafValidationError",
+        "already exists",
+    )
+    assert destination.is_symlink()
+
+
+def test_candidate_analysis_and_assembly_do_not_touch_destination(parent, tmp_path):
+    from scaf_cli.candidate import (
+        AnswerInputs,
+        CandidateRequest,
+        build_compose_candidate,
+        resolve_composition,
+    )
+    from scaf_cli.sources import ResolutionWorkspace
+
+    child = create_copier_template(
+        tmp_path / "child",
+        {},
+        {"normal": "output", "hidden": "context", "drop": "unused"},
+    )
+    repo = parent(
+        dependencies=[
+            {
+                "name": "child",
+                "repo": str(child),
+                "exclude": ["drop"],
+                "suppress": ["hidden"],
+                "context": ["hidden"],
+            }
+        ]
+    )
+    destination = tmp_path / "output"
+    with ResolutionWorkspace(tmp_path / "sources") as workspace:
+        source = workspace.resolve(str(repo), None, tmp_path)
+        analysis = resolve_composition(
+            CandidateRequest(
+                workspace,
+                source,
+                AnswerInputs({}, True, False, False),
+                destination.name,
+            )
+        )
+        assert not destination.exists()
+        assert analysis.classifications == {
+            "child": {
+                "excluded": ("drop",),
+                "suppressed": ("hidden",),
+                "context": ("hidden",),
+                "pass_through": ("normal",),
+            }
+        }
+        candidate = build_compose_candidate(analysis)
+        assert not destination.exists()
+        assert candidate.files["name"].content == b"output"
+
+
+def test_preview_dispatch_requires_compose_parent(tmp_path):
+    from scaf_cli.candidate import resolve_dispatch
+    from scaf_cli.errors import ScafValidationError
+    from scaf_cli.sources import ResolutionWorkspace
+
+    source = tmp_path / "single"
+    source.mkdir()
+    with ResolutionWorkspace(tmp_path / "sources") as workspace:
+        with pytest.raises(ScafValidationError, match="[Pp]review.*Compose parent"):
+            resolve_dispatch(workspace, str(source), None, tmp_path, None)
+
+
+@pytest.mark.parametrize(
+    "manifest_status",
+    ["untracked", "ignored", "modified", "assume-unchanged", "skip-worktree"],
+)
+def test_dirty_manifest_cannot_fall_back_even_at_manifest_free_tag(
+    tmp_path, isolate_git_config, capsys, manifest_status
+):
+    repo = create_copier_template(tmp_path / "parent", {}, {"value": "base"})
+    git(repo, "tag", "v1.0.0")
+    manifest = repo / "scaf.yaml"
+    if manifest_status == "ignored":
+        (repo / ".git" / "info" / "exclude").write_text("scaf.yaml\n")
+    if manifest_status not in {"untracked", "ignored"}:
+        manifest.write_text("dependencies: []\n")
+        git(repo, "add", "scaf.yaml")
+        git(repo, "commit", "-m", "Add manifest")
+    if manifest_status in {"assume-unchanged", "skip-worktree"}:
+        git(repo, "update-index", f"--{manifest_status}", "scaf.yaml")
+    manifest.write_text("dependencies: invalid\n")
+    destination = tmp_path / "output"
+    assert_cli_error(
+        capsys,
+        ["create", str(repo), str(destination), "--defaults", "--vcs-ref", "v1.0.0"],
+        "ScafResolveError",
+        "dirty",
+    )
+    assert not destination.exists()
+
+
+def test_head_dispatch_does_not_fall_back_after_observing_compose(
+    parent, tmp_path, monkeypatch, capsys
+):
+    from scaf_cli.copier_compat import Copier81Compatibility
+
+    source = parent()
+    snapshot = Copier81Compatibility.template_snapshot
+
+    def remove_manifest(worker):
+        root = snapshot(worker)
+        if worker.vcs_ref == "HEAD":
+            git(source, "rm", "scaf.yaml")
+            git(source, "commit", "-m", "Remove manifest")
+        return root
+
+    monkeypatch.setattr(
+        Copier81Compatibility, "template_snapshot", staticmethod(remove_manifest)
+    )
+    destination = tmp_path / "output"
+    assert_cli_error(
+        capsys,
+        ["create", str(source), str(destination), "--defaults", "--vcs-ref", "HEAD"],
+        "ScafResolveError",
+        "changed",
+    )
+    assert not destination.exists()

@@ -1,21 +1,36 @@
 import json
+import os
 import stat
 from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
+from subprocess import CalledProcessError
 
 import copier
 import yaml
-from copier import Worker
-from copier.errors import InvalidTypeError, UnsafeTemplateError, UserMessageError
+from copier import Worker, vcs
+from copier.errors import (
+    ConfigFileError,
+    InvalidTypeError,
+    UnsafeTemplateError,
+    UserMessageError,
+)
+from copier.template import load_template_config
 from copier.types import MISSING
 from copier.user_data import AnswersMap, Question
 from jinja2 import Environment, StrictUndefined, TemplateError
+from plumbum import ProcessExecutionError, local
 from prompt_toolkit.validation import ValidationError
 from questionary import unsafe_prompt
 
-from .errors import ScafAnswerError, ScafError, ScafTemplateError, ScafValidationError
+from .errors import (
+    ScafAnswerError,
+    ScafError,
+    ScafResolveError,
+    ScafTemplateError,
+    ScafValidationError,
+)
 from .filters import register_builtin_filters
 from .managed_paths import inspect_managed_path
 from .paths import normalize_relative_path
@@ -163,6 +178,69 @@ class Copier81Compatibility:
             raise ScafTemplateError(
                 f"Scaf Compose requires Copier 8.1.0; found {copier.__version__}."
             )
+
+    @staticmethod
+    @contextmanager
+    def clone_directories(root: Path) -> Iterator[None]:
+        """Contain Copier 8.1 clones, including clones that fail before caching."""
+        Copier81Compatibility.require_supported_version()
+        original = vcs.mkdtemp
+
+        def allocate(*, prefix: str, dir: Path = root) -> str:
+            return original(prefix=prefix, dir=dir)
+
+        vcs.mkdtemp = allocate
+        try:
+            yield
+        finally:
+            vcs.mkdtemp = original
+
+    @staticmethod
+    def template_snapshot(worker: Worker) -> Path:
+        Copier81Compatibility.require_supported_version()
+        with Copier81Compatibility.translate_errors():
+            try:
+                return worker.template.local_abspath
+            except ProcessExecutionError as error:
+                raise ScafResolveError(
+                    f"Cannot snapshot template {worker.src_path!r}: {error}"
+                ) from error
+
+    @staticmethod
+    @contextmanager
+    def task_path(scripts: str) -> Iterator[None]:
+        Copier81Compatibility.require_supported_version()
+        with local.env(PATH=f"{scripts}{os.pathsep}{local.env['PATH']}"):
+            yield
+
+    @staticmethod
+    def parent_subdirectory(config_path: Path) -> object:
+        Copier81Compatibility.require_supported_version()
+        try:
+            return load_template_config(config_path, quiet=True).get("_subdirectory")
+        except (
+            yaml.YAMLError,
+            OSError,
+            ValueError,
+            TypeError,
+            RecursionError,
+        ) as error:
+            raise ScafValidationError(f"Invalid {config_path.name}: {error}") from error
+
+    @staticmethod
+    def run_single_copy(worker: Worker) -> None:
+        Copier81Compatibility.require_supported_version()
+        with Copier81Compatibility.translate_errors():
+            try:
+                worker.run_copy()
+            except CalledProcessError as error:
+                code = error.returncode
+                detail = f"signal {-code}" if code < 0 else f"exit status {code}"
+                raise ScafTemplateError(
+                    f"Template task {error.cmd!r} failed: {detail}."
+                ) from error
+            except (ConfigFileError, InvalidTypeError, OSError, TemplateError) as error:
+                raise ScafTemplateError(f"Template copy failed: {error}") from error
 
     def collect_answers(
         self, worker: Worker, *, resolved: bool = False, parent_render: bool = False

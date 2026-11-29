@@ -27,6 +27,13 @@ _REPOSITORY_ENV = {
 # Store advertised branch refs in a separate namespace during the same clone.
 REMOTE_HEADS = "refs/scaf/heads"
 
+_STATUS_ARGS = (
+    "--no-optional-locks",
+    "status",
+    "--porcelain",
+    "--ignore-submodules=none",
+)
+
 
 class GitClient:
     def __init__(self, scratch_root: Path | None = None):
@@ -38,6 +45,24 @@ class GitClient:
         except ScafResolveError:
             return False
         return Path(root) == path.resolve()
+
+    def is_bare_repository(self, path: Path) -> bool:
+        try:
+            return self._run(path, "rev-parse", "--is-bare-repository") == "true"
+        except ScafResolveError:
+            return False
+
+    def has_uncommitted_path(self, path: Path, relative: str) -> bool:
+        pathspec = ("--", relative)
+        return bool(
+            self._run(
+                path,
+                *_STATUS_ARGS,
+                "--ignored",
+                "--untracked-files=all",
+                *pathspec,
+            )
+        ) or self._hidden_paths_dirty(path, *pathspec)
 
     def is_sparse(self, path: Path) -> bool:
         return (
@@ -53,22 +78,19 @@ class GitClient:
         )
 
     def is_clean(self, path: Path) -> bool:
-        status = (
-            "--no-optional-locks",
-            "status",
-            "--porcelain",
-            "--ignore-submodules=none",
-        )
-        if self._run(path, *status, "--untracked-files=all"):
+        if self._run(path, *_STATUS_ARGS, "--untracked-files=all"):
             return False
 
-        entries = self._run(path, "ls-files", "-v", "-z").split("\0")
+        return not self._hidden_paths_dirty(path)
+
+    def _hidden_paths_dirty(self, path: Path, *pathspec: str) -> bool:
+        entries = self._run(path, "ls-files", "-v", "-z", *pathspec).split("\0")
         if not any(
             entry and (entry[0] == "S" or entry[0].islower()) for entry in entries
         ):
-            return True
+            return False
 
-        # The original index is staged-clean, but may hide worktree changes.
+        # The original index may hide worktree changes.
         # Compare against a fresh HEAD index without its flags or stat cache.
         config = (
             "-c",
@@ -84,8 +106,15 @@ class GitClient:
             index = Path(scratch) / "index"
             self._run(path, *config, "read-tree", "HEAD", index=index)
             # Untracked files were covered before creating the scratch index.
-            return not self._run(
-                path, *config, *status, "--untracked-files=no", index=index
+            return bool(
+                self._run(
+                    path,
+                    *config,
+                    *_STATUS_ARGS,
+                    "--untracked-files=no",
+                    *pathspec,
+                    index=index,
+                )
             )
 
     def head(self, path: Path) -> str:

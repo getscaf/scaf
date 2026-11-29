@@ -1,8 +1,12 @@
 from __future__ import annotations
 
 import argparse
+import sys
 from collections.abc import Sequence
+from pathlib import Path
 
+from .create import CreateOptions, create_project
+from .errors import ScafError
 from .version import __version__
 
 
@@ -14,6 +18,9 @@ def build_parser() -> argparse.ArgumentParser:
     create = commands.add_parser("create")
     create.add_argument("parent_repo")
     create.add_argument("destination")
+    create.add_argument("--vcs-ref")
+    create.add_argument("--answers-file", type=Path)
+    create.add_argument("--defaults", action="store_true")
 
     preview = commands.add_parser("preview")
     preview.add_argument("parent_repo")
@@ -29,8 +36,24 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: Sequence[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
-    if args.command is None:
-        parser.print_help()
+    try:
+        if args.command is None:
+            parser.print_help()
+        elif args.command == "create":
+            create_project(
+                CreateOptions(
+                    args.parent_repo,
+                    Path(args.destination),
+                    args.vcs_ref,
+                    args.answers_file,
+                    args.defaults,
+                    {},
+                ),
+                Path.cwd(),
+            )
+    except ScafError as error:
+        print(f"{type(error).__name__}: {error}", file=sys.stderr)
+        return 2
     return 0
 
 
