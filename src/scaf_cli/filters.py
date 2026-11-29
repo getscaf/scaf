@@ -6,15 +6,16 @@ from .errors import ScafTemplateError
 
 _ATX_HEADING = re.compile(r"^(#{1,6})(?:[ \t]+|$)")
 _FENCE = re.compile(
-    r"^[ \t]*(?P<list_marker>(?:[-+*]|[0-9]{1,9}[.)])[ \t]+)?"
-    r"(?P<marker>`{3,}|~{3,})(?P<tail>.*)$"
+    r"^(?:(?:[-+*>]|[0-9]{1,9}[.)])[ \t]*)*" r"(?P<marker>`{3,}|~{3,})(?P<tail>.*)$"
 )
 
 
 def section(content: str, heading: str, required: bool = True) -> str:
     """Extract a column-zero ATX section, ignoring backtick and tilde fences.
 
-    Fences can open at any indentation, including after a list marker.
+    Fence openers and closers may be indented or follow repeated list or
+    blockquote markers. A closer must use the same character and be at least
+    as long as the opener.
     """
     lines = content.splitlines(keepends=True)
     fence = ""
@@ -22,17 +23,16 @@ def section(content: str, heading: str, required: bool = True) -> str:
     level = 0
     for index, line in enumerate(lines):
         line = line.rstrip("\r\n")
-        marker = _FENCE.match(line)
+        marker = _FENCE.match(line.lstrip())
         if fence:
             if (
                 marker
-                and not marker["list_marker"]
                 and marker["marker"].startswith(fence)
-                and not marker["tail"].strip(" \t")
+                and not marker["tail"].strip()
             ):
                 fence = ""
             continue
-        if marker and (marker["marker"].startswith("~") or "`" not in marker["tail"]):
+        if marker:
             fence = marker["marker"]
             continue
         match = _ATX_HEADING.match(line)

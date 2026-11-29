@@ -40,6 +40,19 @@ def test_section_ignores_headings_in_list_fences(filters, list_marker):
     assert filters["section"](text, "## Build") == "Run make."
 
 
+@pytest.mark.parametrize(
+    ("opener", "body", "closer"),
+    [
+        ("- - ```markdown", "    ## Build\nnot the section", "    ```"),
+        ("> ```", "## Build\nnot the section", ">```\t"),
+        ("1. ~~~~", "~~~\n## Build\nnot the section", "1. ~~~~~"),
+    ],
+)
+def test_section_ignores_fences_in_nested_containers(filters, opener, body, closer):
+    text = f"{opener}\n{body}\n{closer}\n## Build\nRun make.\n## Install\nIgnore this."
+    assert filters["section"](text, "## Build") == "Run make."
+
+
 def test_section_only_recognizes_headings_at_column_zero(filters):
     text = "  ## X\nnot the section\n## X\nkeep this\n  ## Indented\nkeep this too\n## Stop"
     assert filters["section"](text, "## X") == "keep this\n  ## Indented\nkeep this too"
