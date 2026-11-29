@@ -169,6 +169,31 @@ def test_single_template_task_wrapper_does_not_repeat_rendered_arguments(tmp_pat
     assert not (tmp_path / "project").exists()
 
 
+def test_single_template_task_start_failure_does_not_disclose_executable(tmp_path):
+    parent = tmp_path / "single"
+    parent.mkdir()
+    (parent / "copier.yaml").write_text(
+        yaml.safe_dump(
+            {
+                "private": {"default": f"./{SENTINEL}", "secret": True},
+                "_tasks": [[sys.executable, "-c", "pass"], ["{{ private }}"]],
+            }
+        )
+    )
+
+    result = scaf(tmp_path, "create", parent, "project", "--defaults")
+    assert result.returncode == 2, result.stderr
+    assert f"Running task 2 of 2: ['./{SENTINEL}']" in result.stderr
+    (diagnostic,) = (
+        line
+        for line in result.stderr.splitlines()
+        if line.startswith("ScafTemplateError:")
+    )
+    assert SENTINEL not in diagnostic
+    assert "task 2" in diagnostic and "FileNotFoundError" in diagnostic
+    assert not (tmp_path / "project").exists()
+
+
 @pytest.mark.parametrize("filename", ["scaf.yaml", "copier.yaml"])
 def test_offline_validate_omits_yaml_excerpt(tmp_path, filename):
     (tmp_path / "scaf.yaml").write_text("{}\n")

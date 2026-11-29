@@ -487,7 +487,19 @@ class Copier81Compatibility:
                         error, worker.template.local_abspath, "Template copy failed"
                     )
                 ) from error
-            except (ConfigFileError, InvalidTypeError, OSError) as error:
+            except OSError as error:
+                detail = type(error).__name__
+                # Copier 8.1 keeps the task index in its native execution frame.
+                # Read only the index, without touching its rendered command.
+                for frame, _ in walk_tb(error.__traceback__):
+                    if frame.f_code is Worker._execute_tasks.__code__:
+                        index = frame.f_locals.get("i")
+                        task = f"task {index + 1}" if isinstance(index, int) else "task"
+                        raise ScafTemplateError(
+                            f"Template {task} failed: {detail}."
+                        ) from error
+                raise ScafTemplateError(f"Template copy failed: {error}") from error
+            except (ConfigFileError, InvalidTypeError) as error:
                 raise ScafTemplateError(f"Template copy failed: {error}") from error
             finally:
                 worker.cleanup_on_error = cleanup_on_error
