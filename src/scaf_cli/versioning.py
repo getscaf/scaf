@@ -7,8 +7,8 @@ def require_minimum_version(required: str | None, current: str) -> None:
     if required is None:
         return
     try:
-        if any(char.isspace() for char in required):
-            raise ValueError("SemVer cannot contain whitespace")
+        if not required.isascii() or any(char.isspace() for char in required):
+            raise ValueError("SemVer must be ASCII and cannot contain whitespace")
         minimum = Version(required)
         running = Version(current)
     except ValueError as error:

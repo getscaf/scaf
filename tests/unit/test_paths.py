@@ -5,11 +5,16 @@ from scaf_cli.paths import RootGlob, normalize_relative_path
 
 
 @pytest.mark.parametrize(
-    "raw", ["", "/README.md", "../README.md", "a/../b", r"docs\\x.md"]
+    "raw", ["", "/README.md", "../README.md", "a/../b", r"docs\\x.md", "a\x00b"]
 )
 def test_rejects_unsafe_relative_paths(raw):
     with pytest.raises(ScafValidationError):
         normalize_relative_path(raw, "compose path")
+
+
+def test_rejects_nul_in_glob_pattern():
+    with pytest.raises(ScafValidationError, match="Invalid context"):
+        RootGlob.parse("docs/*\x00.md", "context")
 
 
 def test_normalizes_dot_segments_without_changing_case():
@@ -28,6 +33,13 @@ def test_globs_are_root_anchored():
     assert all_readmes.matches("nested/README.md")
     assert direct_docs.matches("docs/guide.md")
     assert not direct_docs.matches("docs/deep/guide.md")
+
+
+def test_double_star_matches_deep_paths():
+    glob = RootGlob.parse("**/README.md", "context")
+    prefix = "d/" * 1_200
+    assert glob.matches(prefix + "README.md")
+    assert not glob.matches(prefix + "OTHER.md")
 
 
 def test_bracket_escapes_match_literal_brackets():

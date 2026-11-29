@@ -6,7 +6,7 @@ from scaf_cli.versioning import require_minimum_version
 
 
 @pytest.mark.parametrize(
-    "required", ["1", "1.0", "v1.0.0", "1.0.0-", "1.0.0\n", " 1.0.0"]
+    "required", ["1", "1.0", "v1.0.0", "1.0.0-", "1.0.0\n", " 1.0.0", "١.0.0"]
 )
 def test_rejects_non_semver_minimum(required):
     with pytest.raises(ScafValidationError, match="_min_scaf_version"):
