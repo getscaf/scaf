@@ -1,0 +1,277 @@
+import os
+import shlex
+import signal
+import sys
+import sysconfig
+from pathlib import Path
+
+import pytest
+from support.copier_templates import create_copier_template
+from support.git_repositories import git
+
+from scaf_cli.copier_compat import DeferredTask
+from scaf_cli.copier_render import render_parent
+from scaf_cli.errors import ScafTemplateError, ScafValidationError
+from scaf_cli.parent_tasks import run_parent_tasks
+from scaf_cli.sources import ResolutionWorkspace
+
+pytestmark = pytest.mark.filterwarnings(
+    "ignore:GitWildMatchPattern .* is deprecated:DeprecationWarning:pathspec"
+)
+
+
+@pytest.fixture
+def parent_template(copier_template):
+    def make(config, files):
+        return copier_template(
+            {"_subdirectory": "template", **config},
+            {"scaf.yaml": "dependencies: []", **files},
+            name="parent",
+        )
+
+    return make
+
+
+def render(source, answers=None, context=None):
+    return render_parent(source, answers or {}, context or {"scaf": {}}, "my-app")
+
+
+def test_parent_renders_only_template_with_final_folder_name_and_flat_answers(
+    parent_template,
+):
+    source = parent_template(
+        {"label": {"type": "json"}},
+        {
+            "template/README.md.jinja": "{{ _folder_name }} {{ label | to_json }} {{ scaf.compose.required_paths[0] }}"
+        },
+    )
+    result = render(
+        source, {"label": "1"}, {"scaf": {"compose": {"required_paths": ["README.md"]}}}
+    )
+    assert list(result.files) == ["README.md"]
+    assert result.files["README.md"].text == 'my-app "1" README.md'
+    assert result.deferred_tasks == ()
+
+
+@pytest.mark.parametrize("config", [{}, {"_subdirectory": "other"}])
+def test_parent_requires_literal_template_subdirectory(copier_template, config):
+    source = copier_template(config, {"template/file.jinja": "{{ undefined }}"})
+    with pytest.raises(ScafValidationError, match="_subdirectory.*template"):
+        render(source)
+
+
+@pytest.mark.parametrize(
+    ("expression", "message"),
+    [
+        ("scaf.children.python.text['missing.md']", "missing.md"),
+        ("content | section('## Build')", "## Build"),
+        ("content | lines_matching('[')", "regular expression"),
+    ],
+)
+def test_parent_template_errors_include_path_and_line(
+    parent_template, expression, message
+):
+    source = parent_template(
+        {"content": "# Example"},
+        {"template/README.md.jinja": "# Readme\n{{ " + expression + " }}\n"},
+    )
+    with pytest.raises(
+        ScafTemplateError, match=r"template/README\.md\.jinja.*line 2"
+    ) as error:
+        render(
+            source,
+            {"content": "# Example"},
+            {"scaf": {"children": {"python": {"text": {}}}}},
+        )
+    assert message in str(error.value)
+
+
+@pytest.mark.parametrize("suffix", [".tmpl", ".part.tmpl"])
+def test_custom_suffix_preserves_static_files_and_renders_paths(
+    parent_template, suffix
+):
+    source = parent_template(
+        {"_templates_suffix": suffix, "label": "docs"},
+        {
+            "template/{{ label }}/README.md" + suffix: "{{ label }}",
+            "template/notes.md.jinja": "{{ label }}",
+        },
+    )
+    result = render(source, {"label": "docs"})
+    assert {path: record.text for path, record in result.files.items()} == {
+        "docs/README.md": "docs",
+        "notes.md.jinja": "{{ label }}",
+    }
+
+
+@pytest.mark.parametrize(
+    ("suffix", "binary_name"),
+    [(".jinja", "logo.png"), (".jinja", "logo.png.jinja"), ("", "logo.png")],
+)
+def test_parent_binary_handling(tmp_path, isolate_git_config, suffix, binary_name):
+    repo = create_copier_template(
+        tmp_path / "source",
+        {"_subdirectory": "template", "_templates_suffix": suffix},
+        {
+            "template/notes.md.jinja": "{{ _folder_name }}",
+            "template/README.md": "{{ _folder_name }}",
+        },
+    )
+    (repo / "template" / binary_name).write_bytes(b"\xff\x00\r\n")
+    git(repo, "add", ".")
+    git(repo, "commit", "-m", "Add binary fixture")
+    with ResolutionWorkspace(tmp_path / "checkout") as workspace:
+        parent = workspace.resolve(str(repo), None, tmp_path)
+        if binary_name.endswith(".jinja"):
+            with pytest.raises(
+                ScafTemplateError, match=r"template/logo\.png\.jinja.*UTF-8"
+            ):
+                render(parent)
+            return
+        result = render(parent)
+    assert result.files["logo.png"].content == b"\xff\x00\r\n"
+    assert result.files["logo.png"].kind == "binary"
+    if suffix == "":
+        assert result.files["README.md"].text == "my-app"
+        assert result.files["notes.md.jinja"].text == "my-app"
+
+
+@pytest.mark.parametrize("static", ["README.md", "{{ label }}"])
+def test_static_and_templated_destinations_cannot_overlap(parent_template, static):
+    source = parent_template(
+        {"_templates_suffix": ".tmpl", "label": "README.md"},
+        {f"template/{static}": "same", "template/README.md.tmpl": "same"},
+    )
+    with pytest.raises(ScafValidationError, match=r"README\.md"):
+        render(source, {"label": "README.md"})
+
+
+@pytest.mark.parametrize("content", ["same", "different"])
+def test_parent_reuses_convergence_rules(
+    tmp_path, isolate_git_config, monkeypatch, content
+):
+    first = "{{ label }}.jinja"
+    repo = create_copier_template(
+        tmp_path / "source",
+        {"_subdirectory": "template", "label": "out"},
+        {f"template/{first}": "same", "template/out.jinja": content},
+    )
+    (repo / "template" / first).chmod(0o755)
+    git(repo, "update-index", "--chmod=+x", f"template/{first}")
+    git(repo, "commit", "-m", "Set first mode")
+    iterdir = Path.iterdir
+    monkeypatch.setattr(
+        Path,
+        "iterdir",
+        lambda path: iter(sorted(iterdir(path), key=lambda entry: entry.name != first)),
+    )
+    with ResolutionWorkspace(tmp_path / "checkout") as workspace:
+        parent = workspace.resolve(str(repo), None, tmp_path)
+        if content == "different":
+            with pytest.raises(ScafValidationError, match="out"):
+                render(parent, {"label": "out"})
+        else:
+            files = render(parent, {"label": "out"}).files
+            assert list(files) == ["out"]
+            assert (files["out"].text, files["out"].mode) == ("same", 0o755)
+
+
+@pytest.mark.parametrize("kind", ["output", "source", "subdirectory"])
+def test_parent_rejects_unsafe_symlinks(tmp_path, isolate_git_config, kind):
+    repo = create_copier_template(
+        tmp_path / "source",
+        {"_subdirectory": "template", "_preserve_symlinks": True},
+        {"template/target": "inside"},
+    )
+    link = repo / "template" / "link"
+    target = "target"
+    if kind == "source":
+        outside = tmp_path / "outside"
+        outside.touch()
+        link, target = repo / "root-link", outside
+    elif kind == "subdirectory":
+        (repo / "template").rename(repo / "real")
+        link, target = repo / "template", "real"
+    link.symlink_to(target, target_is_directory=kind == "subdirectory")
+    git(repo, "add", ".")
+    git(repo, "commit", "-m", "Add symlink fixture")
+    with ResolutionWorkspace(tmp_path / "checkout") as workspace:
+        parent = workspace.resolve(str(repo), None, tmp_path)
+        with pytest.raises(ScafValidationError, match="link|subdirectory"):
+            render(parent)
+
+
+def test_tasks_render_with_extensions_and_run_only_in_staging(
+    parent_template, tmp_path, monkeypatch
+):
+    (tmp_path / "scaf_parent_test_extension.py").write_text(
+        "from pathlib import Path\n"
+        "from jinja2 import pass_context\n"
+        "from jinja2.ext import Extension\n"
+        "@pass_context\n"
+        "def decorate(context, value):\n"
+        "    checkout = Path(context['_copier_conf']['src_path'])\n"
+        "    return (checkout / 'prefix').read_text() + value\n"
+        "class ParentExtension(Extension):\n"
+        "    def __init__(self, environment):\n"
+        "        super().__init__(environment)\n"
+        "        environment.filters['decorate'] = decorate\n"
+    )
+    monkeypatch.syspath_prepend(str(tmp_path))
+    monkeypatch.setenv("SCAF_TASK_TEST", "inherited")
+    source = parent_template(
+        {
+            "_jinja_extensions": ["scaf_parent_test_extension.ParentExtension"],
+            "_tasks": [
+                "printf '%s\\n' \"$PWD\" \"$STAGE\" '{{ _folder_name | decorate }}' > cwd.txt",
+                [
+                    sys.executable,
+                    "-c",
+                    "import os, sys; from pathlib import Path; Path('args.txt').write_text('\\n'.join([sys.argv[1], os.environ['SCAF_TASK_TEST'], os.environ['PATH']]))",
+                    "{{ _folder_name | decorate }} $STAGE",
+                ],
+            ],
+        },
+        {"prefix": "ext-", "template/README.md.jinja": "{{ _folder_name | decorate }}"},
+    )
+    result = render(source)
+    assert list(result.files) == ["README.md"]
+    assert result.files["README.md"].text == "ext-my-app"
+    shell_task, argv_task = result.deferred_tasks
+    assert isinstance(shell_task.command, str) and "'ext-my-app'" in shell_task.command
+    assert (
+        isinstance(argv_task.command, tuple)
+        and argv_task.command[-1] == "ext-my-app $STAGE"
+    )
+    assert shell_task.extra_env == argv_task.extra_env == {"STAGE": "task"}
+
+    # Exercise the create-time runner at its staging boundary; create is wired later.
+    staging = tmp_path / ".my-app.scaf-fixture"
+    staging.mkdir()
+    run_parent_tasks(result.deferred_tasks, staging)
+    assert (staging / "cwd.txt").read_text().splitlines() == [
+        str(staging),
+        "task",
+        "ext-my-app",
+    ]
+    argv, inherited, path = (staging / "args.txt").read_text().splitlines()
+    assert (argv, inherited) == ("ext-my-app $STAGE", "inherited")
+    assert path.split(os.pathsep)[0] == sysconfig.get_path("scripts")
+
+
+@pytest.mark.parametrize(
+    ("failing", "diagnostic"),
+    [
+        ("exit 7", "exit.*7"),
+        ("kill -TERM $$", f"signal.*{signal.SIGTERM.value}"),
+        (("missing-scaf-test-executable",), "missing-scaf-test-executable"),
+        ((), "empty argument list"),
+    ],
+)
+def test_task_failure_stops_later_commands(tmp_path, failing, diagnostic):
+    following = f"{shlex.quote(sys.executable)} -c \"from pathlib import Path; Path('unexpected').touch()\""
+    tasks = [DeferredTask(failing, {}), DeferredTask(following, {})]
+    with pytest.raises(ScafTemplateError, match=diagnostic) as error:
+        run_parent_tasks(tasks, tmp_path)
+    assert repr(failing) in str(error.value)
+    assert not (tmp_path / "unexpected").exists()

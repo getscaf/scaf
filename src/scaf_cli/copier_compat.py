@@ -16,7 +16,9 @@ from prompt_toolkit.validation import ValidationError
 from questionary import unsafe_prompt
 
 from .errors import ScafAnswerError, ScafError, ScafTemplateError, ScafValidationError
+from .filters import register_builtin_filters
 from .managed_paths import inspect_managed_path
+from .paths import normalize_relative_path
 
 
 def _validate_checkout(checkout: Path) -> None:
@@ -66,6 +68,43 @@ def _validate_copy_root(checkout: Path, copy_root: Path) -> None:
             raise ScafValidationError(f"Invalid template subdirectory '{relative}'.")
 
 
+def _parent_render_paths(worker: Worker, copy_root: Path) -> dict[Path, Path]:
+    """Map eligible paths before content rendering, without Copier's sibling precedence."""
+    suffix = worker.template.templates_suffix
+    answers_path = worker.answers_relpath
+    paths = {Path("."): Path(".")}
+    file_types: dict[Path, bool] = {}
+
+    def visit(directory: Path, dst: Path) -> None:
+        for entry in directory.iterdir():
+            is_dir = (
+                not (entry.is_symlink() and worker.template.preserve_symlinks)
+                and entry.is_dir()
+            )
+            templated = bool(suffix and not is_dir and entry.name.endswith(suffix))
+            name = entry.name.removesuffix(suffix) if templated else entry.name
+            rendered = worker._render_string(name)
+            if not rendered:
+                continue
+            if rendered == str(answers_path):
+                rendered = answers_path.name
+            output = Path(
+                normalize_relative_path((dst / rendered).as_posix(), "rendered path")
+            )
+            if worker.match_exclude(output):
+                continue
+            paths[entry.relative_to(copy_root)] = output
+            if is_dir:
+                visit(entry, output)
+            elif suffix and file_types.setdefault(output, templated) != templated:
+                raise ScafValidationError(
+                    f"Static and templated parent files both render to '{output}'."
+                )
+
+    visit(copy_root, Path("."))
+    return paths
+
+
 @dataclass(frozen=True)
 class DeferredTask:
     command: str | tuple[str, ...]
@@ -88,7 +127,7 @@ class Copier81Compatibility:
             )
 
     def collect_answers(
-        self, worker: Worker, *, resolved: bool = False
+        self, worker: Worker, *, resolved: bool = False, parent_render: bool = False
     ) -> Mapping[str, object]:
         """Validate answers; on render replay, keep non-question context data."""
         self.require_supported_version()
@@ -98,6 +137,13 @@ class Copier81Compatibility:
             _validate_checkout(worker.template.local_abspath)
         except ScafValidationError as error:
             raise ScafValidationError(f"{owner}: {error}") from error
+        if parent_render:
+            if worker.template.subdirectory != "template":
+                raise ScafValidationError("Parent _subdirectory must be 'template'.")
+            checkout = worker.template.local_abspath
+            _validate_copy_root(checkout, checkout / "template")
+            worker.jinja_env.undefined = StrictUndefined
+            register_builtin_filters(worker.jinja_env)
         worker._check_unsafe("copy")
         questions = worker.template.questions_data
         unknown = worker.data.keys() - questions.keys()
@@ -182,17 +228,22 @@ class Copier81Compatibility:
             if name not in answers.hidden
         }
 
-    def render_without_tasks(self, worker: Worker) -> None:
+    def render_without_tasks(self, worker: Worker, *, parent: bool = False) -> None:
+        """Render resolved data, opting into strict Compose rules for a parent."""
         self.require_supported_version()
-        self.collect_answers(worker, resolved=True)
+        self.collect_answers(worker, resolved=True, parent_render=parent)
         copy_root = worker.template_copy_root
-        _validate_copy_root(worker.template.local_abspath, copy_root)
+        if not parent:  # The parent copy root is fixed and already validated.
+            _validate_copy_root(worker.template.local_abspath, copy_root)
+        parent_paths = _parent_render_paths(worker, copy_root) if parent else None
 
         # Copier checks existing bytes before writing, so validate the destination
         # before even asking it whether this path may be rendered.
         destination = worker.dst_path.absolute()
         render_allowed = worker._render_allowed
         solve_conflict = worker._solve_render_conflict
+        render_path = worker._render_path
+        render_file = worker._render_file
 
         def checked_render_allowed(path: Path, **kwargs: object) -> bool:
             is_dir = kwargs.get("is_dir", False)
@@ -216,13 +267,28 @@ class Copier81Compatibility:
         def reject_conflict(path: Path) -> bool:
             raise ScafValidationError(f"Multiple source entries render to '{path}'.")
 
+        def render_parent_file(source: Path) -> None:
+            try:
+                render_file(source)
+            except UnicodeDecodeError as error:
+                path = source.relative_to(worker.template.local_abspath).as_posix()
+                raise ScafTemplateError(
+                    f"Template '{path}' is not valid UTF-8: {error}"
+                ) from error
+
         worker._render_allowed = checked_render_allowed
         worker._solve_render_conflict = reject_conflict
+        if parent_paths is not None:
+            worker._render_path = parent_paths.get
+            worker._render_file = render_parent_file
         try:
             worker._render_folder(copy_root)
         finally:
             worker._solve_render_conflict = solve_conflict
             worker._render_allowed = render_allowed
+            if parent_paths is not None:
+                worker._render_path = render_path
+                worker._render_file = render_file
 
     def answer_environment(self, worker: Worker) -> Environment:
         self.require_supported_version()
