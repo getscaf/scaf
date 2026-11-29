@@ -8,14 +8,13 @@ user and the template deleted the file, only its managed-state entry is dropped.
 import hashlib
 import os
 import stat
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from contextlib import ExitStack
 from dataclasses import dataclass, replace
 from pathlib import Path
 
 from .candidate import ComposeCandidate
 from .errors import ScafUpdateConflictError, ScafValidationError
-from .managed_paths import require_safe_ancestors
 from .paths import normalize_relative_path
 from .staging import _DIRECTORY_FLAGS, _PARENT_FLAGS, _require_same_directory
 from .state_files import ManagedFileState, ProjectState
@@ -116,21 +115,27 @@ def read_snapshot(
     path = normalize_relative_path(path, "managed path")
     if _reserved(path):
         raise ScafValidationError("Path targets reserved project metadata.")
-    require_safe_ancestors(root, path)
     components = path.split("/")
     directory_flags = _DIRECTORY_FLAGS if check_case else _PARENT_FLAGS
 
     with ExitStack() as opened:
-        parent_fd = None
+        root_entry = root.lstat()
+        if not stat.S_ISDIR(root_entry.st_mode):
+            kind = "symlink" if stat.S_ISLNK(root_entry.st_mode) else "not a directory"
+            raise ScafValidationError(f"Unsafe project root: {kind}.")
+        root_fd = os.open(root, directory_flags)
+        opened.callback(os.close, root_fd)
+        pinned_root = os.fstat(root_fd)
+        _require_same_directory(root_entry, pinned_root, str(root))
+
+        parent_fd = root_fd
         ancestors = []
-        for name in (str(root), *components[:-1]):
-            if check_case and parent_fd is not None:
+        for name in components[:-1]:
+            if check_case:
                 _require_no_case_alias(parent_fd, name)
             try:
                 expected = os.lstat(name, dir_fd=parent_fd)
             except FileNotFoundError:
-                if parent_fd is None:
-                    raise
                 entry = None
                 break
             if not stat.S_ISDIR(expected.st_mode):
@@ -172,6 +177,10 @@ def read_snapshot(
             with os.fdopen(fd, "rb", closefd=False) as current:
                 snapshot = FileSnapshot(current.read(), stat.S_IMODE(entry.st_mode))
 
+        if check_case:
+            for ancestor_fd, ancestor, _ in ancestors:
+                _require_no_case_alias(ancestor_fd, ancestor)
+            _require_no_case_alias(parent_fd, name)
         for ancestor_fd, ancestor, expected in ancestors:
             _require_same_directory(
                 expected, os.lstat(ancestor, dir_fd=ancestor_fd), ancestor
@@ -185,7 +194,30 @@ def read_snapshot(
                 pass
             else:
                 raise ScafValidationError("Missing path appeared during inspection.")
+        _require_same_directory(root.lstat(), pinned_root, str(root))
         return snapshot
+
+
+def _mark_candidate_case_collisions(
+    paths: Iterable[str], conflicts: dict[str, str]
+) -> None:
+    siblings: dict[tuple[str, ...], dict[str, list[str]]] = {}
+    for path in sorted(paths):
+        prefix = ()
+        for name in path.split("/"):
+            prefix += (name.casefold(),)
+            siblings.setdefault(prefix, {}).setdefault(name, []).append(path)
+
+    for spellings in siblings.values():
+        if len(spellings) == 1:
+            continue
+        first, second, *_ = sorted(spellings)
+        for name, affected in spellings.items():
+            alias = second if name == first else first
+            for path in affected:
+                conflicts.setdefault(
+                    path, f"Candidate case collision: {name!r} and {alias!r}."
+                )
 
 
 def _mark_transitions(
@@ -262,19 +294,26 @@ def plan_reconciliation(
     previous_state: ProjectState, current_root: Path, candidate: ComposeCandidate
 ) -> ReconciliationPlan:
     """Compare the managed path union and return a deterministic, read-only plan."""
-    previous = {
-        entry.path: entry
-        for entry in previous_state.files
-        if not _reserved(normalize_relative_path(entry.path, "managed path"))
-    }
-    result_files = {entry.path: entry for entry in candidate.state.files}
+    previous = {}
     conflicts = {}
+    for entry in previous_state.files:
+        path = normalize_relative_path(entry.path, "managed path")
+        namespace = path.split("/", 1)[0].casefold()
+        if namespace == ".git":
+            conflicts[entry.path] = (
+                "previously managed path under .git is not supported"
+            )
+        elif namespace != ".scaf":
+            previous[entry.path] = entry
+
+    result_files = {entry.path: entry for entry in candidate.state.files}
     for path in result_files.keys() | candidate.files.keys():
         try:
             if _reserved(normalize_relative_path(path, "managed path")):
                 raise ScafValidationError("Path targets reserved project metadata.")
         except ScafValidationError as error:
-            conflicts[path] = str(error)
+            conflicts.setdefault(path, str(error))
+    _mark_candidate_case_collisions(result_files, conflicts)
     _mark_transitions(previous, result_files, conflicts)
 
     operations = []

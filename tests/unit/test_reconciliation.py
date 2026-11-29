@@ -115,9 +115,7 @@ def test_mixed_plan_uses_candidate_metadata_and_sorted_operations(tmp_path):
     adopted = _put(tmp_path, "z-adopt", b"present", 0o750)
     metadata = _put(tmp_path, ".scaf/state.json", b"prior state")
     git = _put(tmp_path, ".git/config", b"not managed")
-    previous = _previous(
-        _entry("a-delete"), _entry(".scaf/state.json"), _entry(".git/config")
-    )
+    previous = _previous(_entry("a-delete"), _entry(".scaf/state.json"))
     new = _entry("b/new", b"new")
     identical = _entry("z-adopt", b"present", 0o750)
     candidate = _candidate((identical, b"present"), (new, b"new"))
@@ -385,3 +383,122 @@ def test_replacement_between_stat_and_open_is_rejected(
             _previous(), tmp_path, _candidate((_entry("dir/file"), b"old"))
         )
     assert target.read_bytes() == b"old"
+
+
+@pytest.mark.parametrize("previous_path", [".git/config", ".GIT"])
+def test_previously_managed_git_path_conflicts_without_reading_it(
+    tmp_path, previous_path
+):
+    with pytest.raises(
+        ScafUpdateConflictError,
+        match=r"previously managed path under \.git is not supported",
+    ) as error:
+        plan_reconciliation(_previous(_entry(previous_path)), tmp_path, _candidate())
+
+    assert f"{previous_path!r}:" in str(error.value)
+    assert not list(tmp_path.iterdir())
+
+
+@pytest.mark.parametrize(
+    "collisions", [("tree/App/one", "tree/app/two", "tree/App/three"), ("File", "file")]
+)
+def test_candidate_cannot_create_case_collisions_in_an_empty_tree(tmp_path, collisions):
+    candidate = _candidate(
+        *((_entry(path), b"old") for path in (*collisions, "unrelated"))
+    )
+    with pytest.raises(ScafUpdateConflictError) as error:
+        plan_reconciliation(_previous(), tmp_path, candidate)
+
+    lines = str(error.value).splitlines()[1:]
+    assert [line.split(":", 1)[0] for line in lines] == [
+        repr(path) for path in sorted(collisions)
+    ]
+    assert all("case" in line for line in lines)
+    assert not list(tmp_path.iterdir())
+
+
+@pytest.mark.parametrize("alias", ["Dir", "dir/FILE"])
+def test_case_alias_appearing_after_first_listing_conflicts(
+    tmp_path, monkeypatch, alias
+):
+    if alias.startswith("dir/"):
+        (tmp_path / "dir").mkdir()
+    real_listdir = os.listdir
+    alias_parent = (tmp_path / alias).parent.stat()
+
+    def listdir_then_create_alias(fd):
+        entries = real_listdir(fd)
+        if (
+            os.path.samestat(os.fstat(fd), alias_parent)
+            and not (tmp_path / alias).exists()
+        ):
+            _put(tmp_path, alias + "/sentinel" if alias == "Dir" else alias, b"old")
+        return entries
+
+    monkeypatch.setattr(os, "listdir", listdir_then_create_alias)
+    with pytest.raises(ScafUpdateConflictError, match="collides with existing"):
+        plan_reconciliation(
+            _previous(), tmp_path, _candidate((_entry("dir/file"), b"old"))
+        )
+
+    sentinel = alias + "/sentinel" if alias == "Dir" else alias
+    assert (tmp_path / sentinel).read_bytes() == b"old"
+
+
+@pytest.mark.parametrize("when", ["ancestor-lstat", "leaf-open"])
+def test_retargeted_root_binding_conflicts(tmp_path, monkeypatch, when):
+    parent = tmp_path / "ancestor"
+    root = parent / "project"
+    _put(root, "dir/file", b"original")
+    outside = _put(tmp_path, "outside/project/dir/file", b"external")
+    outside_directory = outside.parent.stat()
+    real_lstat = os.lstat
+    real_open = os.open
+    moved = False
+    opened_outside = False
+
+    def retarget():
+        nonlocal moved
+        moved = True
+        parent.rename(tmp_path / "original")
+        parent.symlink_to(tmp_path / "outside", target_is_directory=True)
+
+    def retarget_after_stat(path, *args, **kwargs):
+        info = real_lstat(path, *args, **kwargs)
+        if (
+            when == "ancestor-lstat"
+            and str(path) in ("dir", str(root / "dir"))
+            and not moved
+        ):
+            retarget()
+        return info
+
+    def check_open(path, *args, **kwargs):
+        nonlocal opened_outside
+        if path == "file":
+            opened_outside = os.path.samestat(
+                os.fstat(kwargs["dir_fd"]), outside_directory
+            )
+            if when == "leaf-open" and not moved:
+                retarget()
+        return real_open(path, *args, **kwargs)
+
+    real_path_lstat = type(root).lstat
+
+    def retarget_after_path_lstat(path):
+        info = real_path_lstat(path)
+        if when == "ancestor-lstat" and path == root / "dir" and not moved:
+            retarget()
+        return info
+
+    monkeypatch.setattr(type(root), "lstat", retarget_after_path_lstat)
+    monkeypatch.setattr(os, "lstat", retarget_after_stat)
+    monkeypatch.setattr(os, "open", check_open)
+    incoming = b"external" if when == "ancestor-lstat" else b"original"
+    with pytest.raises(ScafUpdateConflictError, match="dir/file"):
+        plan_reconciliation(
+            _previous(), root, _candidate((_entry("dir/file", incoming), incoming))
+        )
+    assert moved
+    assert not opened_outside
+    assert outside.read_bytes() == b"external"
