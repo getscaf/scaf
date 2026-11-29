@@ -124,7 +124,10 @@ def test_upgrade_runs_uv_and_preserves_bin_selection(preferred, monkeypatch):
 def legacy_bin(tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.delenv("PREFERRED_BIN_FOLDER", raising=False)
-    monkeypatch.setattr(subprocess, "run", Mock())
+    completed = subprocess.CompletedProcess(
+        ["uv", "tool", "uninstall", "scaf"], 0, stderr=""
+    )
+    monkeypatch.setattr(subprocess, "run", Mock(return_value=completed))
     bin_dir = tmp_path / ".local" / "bin"
     bin_dir.parent.mkdir()
     return bin_dir
@@ -149,6 +152,7 @@ def test_uninstall_runs_uv_before_removing_pre_uv_launcher(
 
     def uninstall(*args, **kwargs):
         assert launcher.read_bytes() == V1_26_2
+        return subprocess.run.return_value
 
     subprocess.run.side_effect = uninstall
 
@@ -160,6 +164,30 @@ def test_uninstall_runs_uv_before_removing_pre_uv_launcher(
     if location == "symlinked bin":
         assert bin_dir.is_symlink()
         assert not (target_dir / "scaf").exists()
+
+
+@pytest.mark.parametrize(
+    "found, detail, expected",
+    [
+        (True, "error: `scaf` is not installed", 0),
+        (False, "error: `scaf` is not installed", 2),
+        (True, "error: failed to access uv tool directory", 2),
+    ],
+)
+def test_uninstall_ignores_only_verified_legacy_only_removal(
+    legacy_bin, capsys, found, detail, expected
+):
+    legacy_bin.mkdir()
+    launcher = legacy_bin / "scaf"
+    if found:
+        launcher.write_bytes(V1_26_2)
+    subprocess.run.side_effect = subprocess.CalledProcessError(
+        2, ["uv", "tool", "uninstall", "scaf"], stderr=detail + "\n"
+    )
+
+    assert main(["--uninstall"]) == expected
+    assert not launcher.exists()
+    assert (detail in capsys.readouterr().err) == (expected == 2)
 
 
 def test_uninstall_removes_exact_historical_launcher_without_old_help_heading(

@@ -4,6 +4,7 @@ import os
 import re
 import stat
 import subprocess  # nosec B404
+import sys
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -105,23 +106,24 @@ def normalize_legacy_argv(argv: Sequence[str]) -> LegacyInvocation:
     )
 
 
-def _remove_legacy_launcher(launcher: Path) -> None:
+def _remove_legacy_launcher(launcher: Path) -> bool:
     try:
         # The bin directory itself may be a symlink. Anchor all entry operations
         # to the directory we opened, without following a symlink at `scaf`.
         bin_fd = os.open(launcher.parent, os.O_RDONLY | os.O_DIRECTORY)
         try:
             if _unlink_recognized_script(bin_fd, launcher.name):
-                return
+                return True
         finally:
             os.close(bin_fd)
     except FileNotFoundError:
-        return
+        return False
     except OSError as error:
         raise ScafError(
             f"Cannot remove legacy launcher '{launcher}': {error}"
         ) from error
     print(f"Leaving '{launcher}' in place: not a verified pre-uv Scaf launcher.")
+    return False
 
 
 def _unlink_recognized_script(bin_fd: int, name: str) -> bool:
@@ -158,13 +160,43 @@ def run_maintenance(*, upgrade: bool) -> None:
         args = ["install", "--force", "git+https://github.com/sixfeetup/scaf.git@main"]
         if preferred:
             env["UV_TOOL_BIN_DIR"] = preferred
-    else:
-        args = ["uninstall", "scaf"]
+        try:
+            subprocess.run(
+                ["uv", "tool", *args], check=True, env=env
+            )  # nosec B603, B607
+        except (OSError, subprocess.CalledProcessError) as error:
+            raise ScafError(f"uv tool install failed: {error}") from error
+        return
+
+    bin_dir = Path(preferred) if preferred else Path.home() / ".local" / "bin"
+    _uninstall(bin_dir / "scaf", env)
+
+
+def _uninstall(launcher: Path, env: dict[str, str]) -> None:
+    failure = None
+    stderr = ""
+    env["NO_COLOR"] = "1"
     try:
-        subprocess.run(["uv", "tool", *args], check=True, env=env)  # nosec B603, B607
-    except (OSError, subprocess.CalledProcessError) as error:
-        raise ScafError(f"uv tool {args[0]} failed: {error}") from error
-    finally:
-        if not upgrade:
-            bin_dir = Path(preferred) if preferred else Path.home() / ".local" / "bin"
-            _remove_legacy_launcher(bin_dir / "scaf")
+        result = subprocess.run(  # nosec B603, B607
+            ["uv", "tool", "uninstall", "scaf"],
+            check=True,
+            env=env,
+            stderr=subprocess.PIPE,
+            text=True,
+            errors="replace",
+        )
+        stderr = result.stderr
+    except subprocess.CalledProcessError as error:
+        failure = error
+        stderr = error.stderr or ""
+    except OSError as error:
+        failure = error
+
+    not_installed = stderr.strip() == "error: `scaf` is not installed"
+    if stderr and not not_installed:
+        print(stderr, end="", file=sys.stderr)
+    removed = _remove_legacy_launcher(launcher)
+    if failure is not None and not (not_installed and removed):
+        if not_installed:
+            print(stderr, end="", file=sys.stderr)
+        raise ScafError(f"uv tool uninstall failed: {failure}") from failure

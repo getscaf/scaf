@@ -21,7 +21,7 @@ Before installing, ensure these dependencies are available:
 - make >= 3.8
 - Python 3 >= 3.10
 - Docker >= 19.0
-- Git >= 2.0
+- Git >= 2.30
 - rsync >= 3.2.0
 
 The rsync included with macOS may not meet the required version. Install a newer
@@ -72,12 +72,16 @@ scaf status
   tag or commit; by default Scaf selects the highest release tag that Copier
   recognizes, or `HEAD` if there is none.
 - `preview` renders a Compose graph in temporary space to report ownership and
-  conflicts without writing a project or running tasks.
+  conflicts without writing a project or running tasks. It exits 0 when it
+  successfully produces the report, even if the report lists ownership conflicts.
 - `validate` checks the manifest and template contracts, but does not exercise
   rendering. `--offline` checks only locally available information.
 - Run `update` and `status` from a composed project root. `update` renders and
-  reconciles the whole graph; `status` lists locked sources, managed files and
-  detectable local changes without rendering.
+  reconciles the whole graph. Without rendering, `status` shows locked sources,
+  managed-file counts by owner, locally changed or missing managed paths, and
+  counts of exclude and suppress patterns (not counts of matched files).
+  `status` takes an exclusive lock, creating `.scaf/scaf.lock` if needed, and
+  may recover or clean up an existing transaction journal before reporting.
 
 A valid root `scaf.yaml` selects Compose mode. An invalid manifest is an error.
 If there is no manifest, `create` uses trusted Copier directly at the
@@ -88,6 +92,8 @@ retains Copier's native answers file; it does not create Compose state.
 template fallback enable Copier's trusted mode: template extensions execute
 with your permissions, and tasks are not sandboxed. Online `validate` can load
 extensions. Only `create` runs parent tasks, and Compose never runs child tasks.
+In single-template mode, Copier's native task progress can print rendered
+arguments, so do not pass secrets as task arguments.
 
 Exclusive Compose create requires a local filesystem that supports no-replace
 `rename` of directories. If interrupted, it can leave a sibling directory named
@@ -130,8 +136,10 @@ changes or overwrites of unmanaged files, and does not attempt a text merge.
 A branch may advance and an omitted ref may select a newer release (or follow
 `HEAD` when there are no releases). A moved or missing locked tag is an error;
 explicit commits do not move. Use `--vcs-ref` to change the requested parent
-ref; that change is recorded only after a successful update. There are no
-per-child updates, parent update tasks, or `eject` command in v1.
+ref; that change is recorded only at commit. If journal cleanup fails after
+commit, `update` can exit 2 even though the new files and state are already
+committed. There are no per-child updates, parent update tasks, or `eject`
+command in v1.
 
 ## Legacy usage
 

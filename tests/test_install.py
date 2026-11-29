@@ -57,7 +57,7 @@ def installer_env(tmp_path):
         "rsync": "3.2.0",
     }.items():
         stub_version(tools, command, version)
-    stub(tools / "git", "[ \"$1\" = config ] || printf 'git 2.40.0\\n'\n")
+    stub(tools / "git", "[ \"$1\" = config ] || printf 'git 2.30.0\\n'\n")
     stub(
         tools / "curl",
         """case "$*" in
