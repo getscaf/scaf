@@ -1,0 +1,194 @@
+import os
+import re
+from collections.abc import Mapping
+from contextlib import ExitStack
+from dataclasses import dataclass
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from typing import ContextManager, Literal, TypeVar
+
+from packaging.version import InvalidVersion, Version
+
+from .errors import ScafResolveError
+from .git_client import GitClient
+
+VALID_REQUEST_KINDS = frozenset({"omitted", "branch", "tag", "commit"})
+
+SelectorKind = Literal["omitted", "branch", "tag", "commit"]
+T = TypeVar("T")
+
+
+@dataclass(frozen=True)
+class ResolvedSource:
+    locator: str
+    resolved_locator: str
+    root: Path
+    requested_ref: str | None
+    selector_kind: SelectorKind
+    selected_ref: str
+    commit: str
+
+
+def normalize_copier_git_locator(locator: str) -> str:
+    locator = locator.removeprefix("git+")
+    for shortcut, host in (("gh:", "github.com"), ("gl:", "gitlab.com")):
+        if locator.startswith(shortcut):
+            repo = locator.removeprefix(shortcut).removeprefix("/")
+            if not repo.endswith(".git"):
+                repo += ".git"
+            return f"https://{host}/{repo}"
+    return locator
+
+
+def highest_release_tag(tags: Mapping[str, str]) -> str | None:
+    releases: list[tuple[str, Version]] = []
+    for name in sorted(tags):
+        try:
+            parsed = Version(name)
+        except InvalidVersion:
+            continue
+        if not parsed.is_prerelease:
+            releases.append((name, parsed))
+    ranked = sorted(releases, key=lambda item: item[1], reverse=True)
+    return ranked[0][0] if ranked else None
+
+
+def _is_remote(locator: str) -> bool:
+    # Git accepts both URLs and scp-like host:path locators. A slash before
+    # the first colon instead marks a local path, including ./name:with-colon.
+    prefix, colon, _ = locator.partition(":")
+    return bool(colon and "/" not in prefix)
+
+
+class ResolutionWorkspace:
+    """Owns temporary source trees for the duration of the context."""
+
+    def __init__(self, root: Path):
+        self.root = root.resolve()
+        self._stack = ExitStack()
+        self._git = GitClient()
+
+    def __enter__(self):
+        self.root.mkdir(parents=True, exist_ok=True)
+        return self
+
+    def __exit__(self, *exc):
+        return self._stack.__exit__(*exc)
+
+    def enter_context(self, manager: ContextManager[T]) -> T:
+        return self._stack.enter_context(manager)
+
+    def resolve(
+        self,
+        locator: str,
+        requested_ref: str | None,
+        base: Path,
+        require_clean: bool = True,
+    ) -> ResolvedSource:
+        """Resolve against base, not cwd. For a child, pass the parent's original
+        local repository root, not its temporary checkout. Dispatch canonicalizes
+        relative CLI parent paths before passing them here.
+        """
+        resolved_locator = normalize_copier_git_locator(locator)
+        remote = _is_remote(resolved_locator)
+        try:
+            if remote:
+                path = self._clone(resolved_locator)
+                head = None
+            else:
+                path = Path(resolved_locator)
+                if resolved_locator.startswith("~"):
+                    path = path.expanduser()
+                if path.is_absolute():
+                    path = path.resolve()
+                    locator = str(path)
+                else:
+                    locator = os.path.normpath(resolved_locator)
+                    # Preserve the local interpretation when this is re-resolved.
+                    if _is_remote(locator) or locator.startswith(("git+", "~")):
+                        locator = "./" + locator
+                    path = (base / locator).resolve()
+                resolved_locator = str(path)
+                if not self._git.is_repository(path):
+                    raise ScafResolveError(
+                        "not a Git working tree root; use a file:// URL pointing "
+                        "to a Git repository instead of a bare path or bundle"
+                    )
+                head = self._git.head(path)
+                if require_clean and not self._git.is_clean(path):
+                    raise ScafResolveError("local Git working tree is dirty")
+
+            kind, selected_ref, commit = self._select(path, requested_ref, head, remote)
+            if remote:
+                self._git.checkout(path, commit)
+            elif not require_clean or commit != head:
+                path = self._clone(resolved_locator)
+                self._git.checkout(path, commit)
+        except (ScafResolveError, OSError, ValueError, RuntimeError) as error:
+            raise ScafResolveError(
+                f"Cannot resolve {resolved_locator!r} with ref {requested_ref!r}: {error}"
+            ) from error
+        return ResolvedSource(
+            locator, resolved_locator, path, requested_ref, kind, selected_ref, commit
+        )
+
+    def verify_locked_tag(
+        self, source: ResolvedSource, selected_ref: str, commit: str
+    ) -> None:
+        locator = source.resolved_locator
+        path = source.root if _is_remote(locator) else Path(locator)
+        try:
+            if selected_ref not in self._git.list_refs(path, "refs/tags"):
+                raise ScafResolveError("tag is missing")
+            actual = self._git.resolve_commit(path, f"refs/tags/{selected_ref}")
+        except ScafResolveError as error:
+            raise ScafResolveError(
+                f"Cannot verify locked tag {selected_ref!r} for {locator!r}: {error}"
+            ) from error
+        if actual != commit:
+            raise ScafResolveError(
+                f"Locked tag {selected_ref!r} for {locator!r} moved "
+                f"from {commit} to {actual}"
+            )
+
+    def _clone(self, locator: str) -> Path:
+        path = Path(self.enter_context(TemporaryDirectory(dir=self.root)))
+        self._git.clone(locator, path)
+        return path
+
+    def _select(
+        self, path: Path, ref: str | None, head: str | None, remote: bool
+    ) -> tuple[SelectorKind, str, str]:
+        if ref == "HEAD":
+            return "branch", "HEAD", head or self._git.head(path)
+        tags = self._git.list_refs(path, "refs/tags")
+        if ref is None:
+            tag = highest_release_tag(tags)
+            if tag is None:
+                return "omitted", "HEAD", head or self._git.head(path)
+            return "omitted", tag, self._git.resolve_commit(path, f"refs/tags/{tag}")
+
+        branch_namespace = "refs/remotes/origin" if remote else "refs/heads"
+        branches = self._git.list_refs(path, branch_namespace)
+        if ref.startswith("refs/heads/"):
+            name = ref.removeprefix("refs/heads/")
+            branch_match, tag_match = name in branches, False
+        elif ref.startswith("refs/tags/"):
+            name = ref.removeprefix("refs/tags/")
+            branch_match, tag_match = False, name in tags
+        else:
+            name = ref
+            branch_match, tag_match = name in branches, name in tags
+        if branch_match and tag_match:
+            raise ScafResolveError(
+                f"Ambiguous ref {ref!r}; use refs/heads/{name} or refs/tags/{name}"
+            )
+        if branch_match and not (remote and name == "HEAD"):
+            return "branch", name, branches[name]
+        if tag_match:
+            return "tag", name, self._git.resolve_commit(path, f"refs/tags/{name}")
+        if re.fullmatch(r"[a-fA-F0-9]{4,64}", ref):
+            commit = self._git.resolve_commit(path, ref)
+            if commit.startswith(ref.lower()):
+                return "commit", commit, commit
+        raise ScafResolveError(f"No branch, tag or commit matches {ref!r}")
