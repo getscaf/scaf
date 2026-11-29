@@ -47,7 +47,9 @@ def _mapping_references(
         )
         return meta.find_undeclared_variables(ast), loads_template
     except TemplateError as error:
-        raise ScafAnswerError(f"{label} has invalid Jinja: {error.message}") from error
+        raise ScafAnswerError(
+            f"{label} has invalid Jinja ({type(error).__name__})."
+        ) from error
 
 
 def _exact_expression(source: str, environment: Environment) -> str | None:
@@ -104,7 +106,7 @@ def evaluate_answer_mapping(
             raise
         except Exception as error:
             raise ScafAnswerError(
-                f"{label} failed: {type(error).__name__}: {error}"
+                f"{label} failed ({type(error).__name__})."
             ) from error
     return result
 
@@ -143,7 +145,7 @@ def storable_value(label: str, value: object) -> object:
         items = {}
         for key, item in value.items():
             if not isinstance(key, str):
-                raise ScafAnswerError(f"{label} has a non-string key: {key!r}")
+                raise ScafAnswerError(f"{label} has a non-string key.")
             items[str(key)] = storable_value(label, item)
         return items
     if isinstance(value, (list, tuple, range, Iterator)):

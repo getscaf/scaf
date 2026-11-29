@@ -49,8 +49,8 @@ from scaf_cli.paths import RootGlob
             'dependencies: []\ncompose:\n  "**/README.md":\n    strategy: render',
             "literal path",
         ),
-        ("dependencies: [", "Invalid scaf.yaml"),
-        ("bad_date: 2026-02-31", "Invalid scaf.yaml"),
+        ("dependencies: [", "invalid YAML"),
+        ("bad_date: 2026-02-31", "invalid YAML"),
         ("[]", "scaf.yaml must be a mapping"),
         ("dependencies: {}", "dependencies must be a list"),
         ("dependencies: [python]", "dependency must be a mapping"),
@@ -102,17 +102,19 @@ def test_rejects_invalid_manifest(yaml_text, message):
 
 
 @pytest.mark.parametrize(
-    ("yaml_text", "key"),
+    "yaml_text",
     [
-        ("_min_scaf_version: 99.0.0\n_min_scaf_version: 1.26.2", "_min_scaf_version"),
-        ("compose: {x: {strategy: merge, strategy: render}}", "strategy"),
-        ("compose: {x: {<<: {strategy: merge, strategy: render}}}", "strategy"),
-        ("compose: {x: {<<: {}, <<: {strategy: render}}}", "<<"),
+        "_min_scaf_version: 99.0.0\n_min_scaf_version: 1.26.2",
+        "compose: {x: {strategy: merge, strategy: render}}",
+        "compose: {x: {<<: {strategy: merge, strategy: render}}}",
+        "compose: {x: {<<: {}, <<: {strategy: render}}}",
     ],
     ids=["minimum-version", "strategy", "within-merged-mapping", "merge-key"],
 )
-def test_rejects_duplicate_yaml_keys(yaml_text, key):
-    with pytest.raises(ScafValidationError, match=f"Duplicate YAML key '{key}'"):
+def test_rejects_duplicate_yaml_keys(yaml_text):
+    with pytest.raises(
+        ScafValidationError, match=r"scaf\.yaml:\d+:\d+: Duplicate YAML key"
+    ):
         parse_manifest(yaml_text, "1.26.2")
 
 

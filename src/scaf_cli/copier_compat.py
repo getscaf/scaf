@@ -8,6 +8,7 @@ from glob import iglob
 from pathlib import Path, PureWindowsPath
 from subprocess import CalledProcessError
 from tempfile import TemporaryDirectory
+from traceback import walk_tb
 
 import copier
 import yaml
@@ -37,8 +38,23 @@ from .errors import (
 )
 from .filters import register_builtin_filters
 from .managed_paths import inspect_managed_path
+from .manifest import yaml_error_position
 from .paths import normalize_relative_path
 from .staging import claim_copy_destination
+
+
+def render_diagnostic(error: Exception, checkout: Path | None, fallback: str) -> str:
+    # Jinja rewrites render frames to the unrendered template filename and line.
+    location = fallback
+    if checkout is not None:
+        for frame, line in walk_tb(error.__traceback__):
+            path = Path(frame.f_code.co_filename)
+            if path.is_relative_to(checkout):
+                location = f"In {path.relative_to(checkout).as_posix()}, line {line}"
+    detail = (
+        str(error) if isinstance(error, ScafTemplateError) else type(error).__name__
+    )
+    return f"{location}: {detail}"
 
 
 class _ConfinedInclude(YamlIncludeConstructor):
@@ -138,6 +154,10 @@ def _load_confined_config(config_path: Path, quiet: bool = False) -> dict:
                 f"Copier config {config_path} is outside its source root."
             )
         config = load_template_config(config_path, quiet=quiet)
+    except (yaml.YAMLError, ValueError, OverflowError, RecursionError) as error:
+        raise ScafValidationError(
+            f"{config_path}{yaml_error_position(error)}: invalid Copier YAML ({type(error).__name__})"
+        ) from error
     finally:
         template.YamlIncludeConstructor = original
     for key in config:
@@ -274,6 +294,7 @@ def _parent_render_paths(worker: Worker, copy_root: Path) -> dict[Path, Path]:
 class DeferredTask:
     command: str | tuple[str, ...]
     extra_env: Mapping[str, str]
+    authored_command: str | tuple[str, ...]
 
 
 class _AuthoredAnswerMessage(ValidationError):
@@ -409,14 +430,10 @@ class Copier81Compatibility:
         Copier81Compatibility.require_supported_version()
         try:
             return _load_confined_config(config_path, quiet=True).get("_subdirectory")
-        except (
-            yaml.YAMLError,
-            OSError,
-            ValueError,
-            TypeError,
-            RecursionError,
-        ) as error:
-            raise ScafValidationError(f"Invalid {config_path.name}: {error}") from error
+        except (OSError, TypeError) as error:
+            raise ScafValidationError(
+                f"{config_path}: invalid Copier config ({type(error).__name__})"
+            ) from error
 
     @staticmethod
     def _validate_tasks(worker: Worker) -> None:
@@ -444,8 +461,8 @@ class Copier81Compatibility:
             cleanup_on_error = worker.cleanup_on_error
 
             def ask_and_claim() -> None:
-                # Claim the real destination only after Copier has asked its questions.
-                ask()
+                # Keep the native render and task flow, but use named answer errors.
+                Copier81Compatibility().collect_answers(worker, single=True)
                 copy_scope.enter_context(
                     claim_copy_destination(worker.subproject.local_abspath)
                 )
@@ -462,9 +479,15 @@ class Copier81Compatibility:
                 code = error.returncode
                 detail = f"signal {-code}" if code < 0 else f"exit status {code}"
                 raise ScafTemplateError(
-                    f"Template task {error.cmd!r} failed: {detail}."
+                    f"Template task failed: {detail}. See Copier output above."
                 ) from error
-            except (ConfigFileError, InvalidTypeError, OSError, TemplateError) as error:
+            except TemplateError as error:
+                raise ScafTemplateError(
+                    render_diagnostic(
+                        error, worker.template.local_abspath, "Template copy failed"
+                    )
+                ) from error
+            except (ConfigFileError, InvalidTypeError, OSError) as error:
                 raise ScafTemplateError(f"Template copy failed: {error}") from error
             finally:
                 worker.cleanup_on_error = cleanup_on_error
@@ -500,7 +523,6 @@ class Copier81Compatibility:
             ValueError,
             TypeError,
             OSError,
-            yaml.YAMLError,
             RecursionError,
         ) as error:
             raise ScafTemplateError(
@@ -515,10 +537,12 @@ class Copier81Compatibility:
         resolved: bool = False,
         parent_render: bool = False,
         stored: bool = False,
+        single: bool = False,
     ) -> Mapping[str, object]:
-        """Validate answers; on render replay, keep non-question context data."""
+        """Validate answers; keep non-question data in single copy and render replay."""
         self.require_supported_version()
-        self._validate_question_checkout(worker)
+        if not single:
+            self._validate_question_checkout(worker)
         if parent_render:
             if worker.template.subdirectory != "template":
                 raise ScafValidationError("Parent _subdirectory must be 'template'.")
@@ -534,7 +558,7 @@ class Copier81Compatibility:
             _configure_parent_environment(worker.jinja_env, worker.data.get("scaf"))
         worker._check_unsafe("copy")
         questions = worker.template.questions_data
-        if not (self._ignore_removed or resolved):
+        if not (self._ignore_removed or resolved or single):
             self._validate_answer_keys(worker.data, questions)
 
         # Mirror Copier 8.1.0 Worker._ask(), with question-specific errors and
@@ -549,7 +573,8 @@ class Copier81Compatibility:
             init={
                 key: value
                 for key, value in worker.data.items()
-                if (key in questions or resolved) and key not in secret_defaults
+                if (key in questions or resolved or single)
+                and key not in secret_defaults
             },
             last={
                 key: value
@@ -559,8 +584,9 @@ class Copier81Compatibility:
             metadata=worker.template.metadata,
         )
         environment = worker.jinja_env
+        owner = "Template" if single else self._owner
         for name, details in questions.items():
-            label = f"{self._owner} answer {name!r}"
+            label = f"{owner} answer {name!r}"
             expected = "a valid declared type"
             secret_default = name in secret_defaults
             missing_default = False
@@ -674,7 +700,7 @@ class Copier81Compatibility:
             except UnicodeDecodeError as error:
                 path = source.relative_to(worker.template.local_abspath).as_posix()
                 raise ScafTemplateError(
-                    f"Template '{path}' is not valid UTF-8: {error}"
+                    f"Template '{path}' is not valid UTF-8."
                 ) from error
 
         worker._render_allowed = checked_render_allowed
@@ -704,11 +730,12 @@ class Copier81Compatibility:
         self._validate_tasks(worker)
         result: list[DeferredTask] = []
         for task in worker.template.tasks:
-            if isinstance(task.cmd, str):
-                command: str | tuple[str, ...] = worker._render_string(task.cmd)
+            authored = task.cmd if isinstance(task.cmd, str) else tuple(task.cmd)
+            if isinstance(authored, str):
+                command: str | tuple[str, ...] = worker._render_string(authored)
             else:
-                command = tuple(worker._render_string(str(part)) for part in task.cmd)
-            result.append(DeferredTask(command=command, extra_env=dict(task.extra_env)))
+                command = tuple(worker._render_string(part) for part in authored)
+            result.append(DeferredTask(command, dict(task.extra_env), authored))
         return tuple(result)
 
     @staticmethod

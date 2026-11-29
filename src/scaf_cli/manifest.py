@@ -7,6 +7,7 @@ from typing import Literal
 
 import yaml
 from yaml.constructor import ConstructorError
+from yaml.error import Mark
 from yaml.nodes import MappingNode
 
 from .errors import ScafValidationError
@@ -20,6 +21,18 @@ CONCAT_FIELDS = {"strategy", "sources", "separator", "dedupe_lines", "header"}
 PREFER_FIELDS = {"strategy", "source"}
 
 _CHILD_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+
+
+class _DuplicateYamlKey(ConstructorError):
+    pass
+
+
+def yaml_error_position(error: Exception) -> str:
+    for attribute in ("problem_mark", "context_mark"):
+        mark = getattr(error, attribute, None)
+        if isinstance(mark, Mark):
+            return f":{mark.line + 1}:{mark.column + 1}"
+    return ""
 
 
 class _ManifestLoader(yaml.SafeLoader):
@@ -49,10 +62,10 @@ class _ManifestLoader(yaml.SafeLoader):
                 # The merge directive is distinct from a quoted string key '<<'.
                 entry = (is_merge, key)
                 if entry in seen:
-                    raise ConstructorError(
+                    raise _DuplicateYamlKey(
                         "while constructing a mapping",
                         node.start_mark,
-                        f"Duplicate YAML key {key!r}",
+                        "Duplicate YAML key",
                         key_node.start_mark,
                     )
                 seen.add(entry)
@@ -209,16 +222,23 @@ def _parse_rule(value: object, path: str, children: set[str]) -> ComposeRule:
     raise ScafValidationError(f"Unknown compose strategy {strategy!r} for {path!r}")
 
 
-def parse_manifest(text: str, current_version: str) -> ComposeManifest:
+def parse_manifest(
+    text: str, current_version: str, *, location: Path | str = "scaf.yaml"
+) -> ComposeManifest:
     try:
         # _ManifestLoader subclasses SafeLoader and adds no unsafe constructors.
         decoded = yaml.load(text, Loader=_ManifestLoader)  # nosec B506
     except RecursionError as error:
-        raise ScafValidationError(
-            "Invalid scaf.yaml: YAML nesting is too deep"
-        ) from error
+        raise ScafValidationError(f"{location}: YAML nesting is too deep") from error
     except (yaml.YAMLError, ValueError, OverflowError) as error:
-        raise ScafValidationError(f"Invalid scaf.yaml: {error}") from error
+        detail = (
+            "Duplicate YAML key"
+            if isinstance(error, _DuplicateYamlKey)
+            else f"invalid YAML ({type(error).__name__})"
+        )
+        raise ScafValidationError(
+            f"{location}{yaml_error_position(error)}: {detail}"
+        ) from error
     data = _mapping(decoded, "scaf.yaml")
 
     minimum = data.get("_min_scaf_version")
@@ -259,5 +279,7 @@ def load_manifest(root: Path, current_version: str) -> ComposeManifest:
     try:
         text = path.read_text(encoding="utf-8")
     except (OSError, UnicodeError) as error:
-        raise ScafValidationError(f"Cannot read {path}: {error}") from error
-    return parse_manifest(text, current_version)
+        raise ScafValidationError(
+            f"Cannot read {path}: {type(error).__name__}"
+        ) from error
+    return parse_manifest(text, current_version, location=path)

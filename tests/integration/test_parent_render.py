@@ -77,7 +77,9 @@ def test_parent_context_dict_methods_do_not_mask_missing_text_keys(
     source = parent_template(
         {}, {"template/file.jinja": "{{ scaf.children.python." + expression + " }}"}
     )
-    with pytest.raises(ScafTemplateError, match=r"template/file\.jinja.*items"):
+    with pytest.raises(
+        ScafTemplateError, match=r"template/file\.jinja.*UndefinedError"
+    ):
         render(source, context={"scaf": {"children": {"python": {"text": {}}}}})
 
 
@@ -151,8 +153,8 @@ def test_parent_requires_literal_template_subdirectory(copier_template, config):
 @pytest.mark.parametrize(
     ("expression", "message"),
     [
-        ("scaf.children.python.text['missing.md']", "missing.md"),
-        ("content | section('## Build')", "## Build"),
+        ("scaf.children.python.text['missing.md']", "UndefinedError"),
+        ("content | section('## Build')", "Heading was not found"),
         ("content | lines_matching('[')", "regular expression"),
     ],
 )
@@ -353,12 +355,12 @@ def test_tasks_render_with_extensions_and_run_only_in_staging(
         ("exit 7", "exit.*7"),
         ("kill -TERM $$", f"signal.*{signal.SIGTERM.value}"),
         (("missing-scaf-test-executable",), "missing-scaf-test-executable"),
-        ((), "empty argument list"),
+        ((), "could not start.*ValueError"),
     ],
 )
 def test_task_failure_stops_later_commands(tmp_path, failing, diagnostic):
     following = f"{shlex.quote(sys.executable)} -c \"from pathlib import Path; Path('unexpected').touch()\""
-    tasks = [DeferredTask(failing, {}), DeferredTask(following, {})]
+    tasks = [DeferredTask(failing, {}, failing), DeferredTask(following, {}, following)]
     with pytest.raises(ScafTemplateError, match=diagnostic) as error:
         run_parent_tasks(tasks, tmp_path)
     assert repr(failing) in str(error.value)

@@ -47,7 +47,7 @@ def section(content: str, heading: str, required: bool = True) -> str:
         return "".join(lines[start:]).strip()
     if required:
         raise ScafTemplateError(
-            f"Heading {heading!r} was not found; use required=False if optional."
+            "Heading was not found; use required=False if optional."
         )
     return ""
 
@@ -62,9 +62,9 @@ def between(
         if end >= 0:
             return content[start:end]
     if required:
-        missing = start_marker if start < 0 else end_marker
+        marker = "start" if start < 0 else "end"
         raise ScafTemplateError(
-            f"Marker {missing!r} was not found; use required=False if optional."
+            f"Marker ({marker}) was not found; use required=False if optional."
         )
     return ""
 
@@ -74,7 +74,7 @@ def _matching_lines(content: str, pattern: str, keep_matches: bool) -> str:
         regex = re.compile(pattern)
     except (re.error, OverflowError) as error:
         raise ScafTemplateError(
-            f"Invalid regular expression {pattern!r}: {error}"
+            f"Invalid regular expression ({type(error).__name__})."
         ) from error
     return "".join(
         line

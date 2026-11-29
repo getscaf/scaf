@@ -14,7 +14,8 @@ if TYPE_CHECKING:
 
 
 def run_parent_tasks(tasks: Sequence[DeferredTask], staging_root: Path) -> None:
-    for task in tasks:
+    for index, task in enumerate(tasks, start=1):
+        label = f"Parent task {index} ({task.authored_command!r})"
         env = os.environ.copy()
         scripts = sysconfig.get_path("scripts")
         path = env.get("PATH", os.defpath)
@@ -32,7 +33,7 @@ def run_parent_tasks(tasks: Sequence[DeferredTask], staging_root: Path) -> None:
                 result = subprocess.run(list(command), shell=False, **options)
         except (OSError, ValueError) as error:
             raise ScafTemplateError(
-                f"Parent task {command!r} could not start: {error}"
+                f"{label} could not start ({type(error).__name__})."
             ) from error
         if result.returncode:
             detail = (
@@ -40,4 +41,4 @@ def run_parent_tasks(tasks: Sequence[DeferredTask], staging_root: Path) -> None:
                 if result.returncode < 0
                 else f"exit status {result.returncode}"
             )
-            raise ScafTemplateError(f"Parent task {command!r} failed: {detail}.")
+            raise ScafTemplateError(f"{label} failed: {detail}.")

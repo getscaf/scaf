@@ -230,7 +230,8 @@ def test_preview_cleans_temporary_files_after_parent_render_failure(
     output = capsys.readouterr()
     assert output.out == ""
     assert output.err.startswith("ScafTemplateError: ")
-    assert "missing" in output.err and "Traceback" not in output.err
+    assert "template/file.jinja" in output.err and "UndefinedError" in output.err
+    assert "Traceback" not in output.err
     assert not list(scratch.iterdir())
 
 

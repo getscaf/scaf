@@ -68,9 +68,9 @@ def test_between_excludes_markers(filters):
 @pytest.mark.parametrize(
     ("name", "text", "markers", "missing"),
     [
-        ("section", "## Install\n", ("## Development",), "## Development"),
-        ("between", "</close>", ("<open>", "</close>"), "<open>"),
-        ("between", "</close><open>", ("<open>", "</close>"), "</close>"),
+        ("section", "## Install\n", ("## Development",), "Heading"),
+        ("between", "</close>", ("<open>", "</close>"), r"Marker \(start\)"),
+        ("between", "</close><open>", ("<open>", "</close>"), r"Marker \(end\)"),
     ],
 )
 def test_missing_markers_are_errors_unless_optional(

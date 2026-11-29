@@ -411,8 +411,12 @@ def test_finalize_tasks_renders_without_executing(copier_template, tmp_path):
     ):
         adapter.collect_answers(worker)
         assert adapter.finalize_tasks(worker) == (
-            DeferredTask("echo world > executed", {"STAGE": "task"}),
-            DeferredTask(("echo", "world", "7"), {"STAGE": "task"}),
+            DeferredTask(
+                "echo world > executed", {"STAGE": "task"}, "echo {{ name }} > executed"
+            ),
+            DeferredTask(
+                ("echo", "world", "7"), {"STAGE": "task"}, ("echo", "{{ name }}", "7")
+            ),
         )
     assert not stage.exists()
 

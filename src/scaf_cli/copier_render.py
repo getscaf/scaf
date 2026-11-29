@@ -2,11 +2,10 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from traceback import walk_tb
 
 from copier import Worker
 
-from .copier_compat import Copier81Compatibility, DeferredTask
+from .copier_compat import Copier81Compatibility, DeferredTask, render_diagnostic
 from .errors import ScafError, ScafTemplateError, ScafValidationError
 from .inventory import FileRecord, collect_files
 from .managed_paths import inspect_managed_path
@@ -42,19 +41,6 @@ class ChildRender:
 class ParentRender:
     files: Mapping[str, FileRecord]
     deferred_tasks: tuple[DeferredTask, ...]
-
-
-def _parent_render_error(error: Exception, checkout: Path | None) -> ScafTemplateError:
-    # Jinja rewrites template frames to the loader's source filename and line.
-    location = None
-    if checkout is not None:
-        for frame, line in walk_tb(error.__traceback__):
-            path = Path(frame.f_code.co_filename)
-            if path.is_relative_to(checkout):
-                location = f"{path.relative_to(checkout).as_posix()}, line {line}"
-    if location:
-        return ScafTemplateError(f"In {location}: {error}")
-    return ScafTemplateError(f"Parent render failed: {error}")
 
 
 def render_parent(
@@ -97,7 +83,9 @@ def render_parent(
                 error, ScafTemplateError
             ):
                 raise
-            raise _parent_render_error(error, checkout) from error
+            raise ScafTemplateError(
+                render_diagnostic(error, checkout, "Parent render failed")
+            ) from error
 
 
 def render_child(
@@ -114,6 +102,7 @@ def render_child(
     adapter = Copier81Compatibility(child_name=name)
     with TemporaryDirectory(prefix="scaf-child-") as scratch:
         root = Path(scratch)
+        checkout = None
         try:
             with (
                 adapter.translate_errors(),
@@ -129,6 +118,7 @@ def render_child(
                     overwrite=False,
                 ) as worker,
             ):
+                checkout = worker.template.local_abspath
                 adapter.render_without_tasks(worker)
         except ScafValidationError as error:
             raise ScafValidationError(f"Child {name!r}: {error}") from error
@@ -137,7 +127,8 @@ def render_child(
         except ScafError:
             raise
         except Exception as error:
-            raise ScafTemplateError(f"Child {name!r} render failed: {error}") from error
+            diagnostic = render_diagnostic(error, checkout, "Render failed")
+            raise ScafTemplateError(f"Child {name!r}: {diagnostic}") from error
 
         try:
             _remove_answers_artifacts(root, _CHILD_ANSWERS)

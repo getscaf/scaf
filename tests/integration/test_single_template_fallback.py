@@ -178,7 +178,7 @@ def test_fallback_errors_are_actionable_and_clean_clones(
         def interrupt(*args, **kwargs):
             raise KeyboardInterrupt
 
-        monkeypatch.setattr("copier.main.unsafe_prompt", interrupt)
+        monkeypatch.setattr("scaf_cli.copier_compat.unsafe_prompt", interrupt)
     source = create_copier_template(
         tmp_path / "template", config, {"file.jinja": "file"}
     )
@@ -306,7 +306,7 @@ def test_destination_claim_does_not_overwrite_a_directory_created_while_promptin
         (destination / "external").write_text("leave intact")
         return {"label": "answered"}
 
-    monkeypatch.setattr("copier.main.unsafe_prompt", answer)
+    monkeypatch.setattr("scaf_cli.copier_compat.unsafe_prompt", answer)
     assert create(source, destination) == 2
     assert "already exists" in capsys.readouterr().err
     assert {p.name for p in destination.iterdir()} == {"external"}
@@ -482,15 +482,16 @@ def test_failed_claim_with_unreadable_umask_leaves_no_destination(
     source.mkdir()
     (source / "value").write_text("file")
     destination = tmp_path / "output"
-    ask = copier.Worker._ask
+    collect = Copier81Compatibility.collect_answers
     masks = []
 
-    def ask_with_umask(worker):
-        ask(worker)
+    def ask_with_umask(adapter, worker, **kwargs):
+        answers = collect(adapter, worker, **kwargs)
         # Apply the mask at the claim boundary, not to Copier's Git probes.
         masks.append(os.umask(0o422))
+        return answers
 
-    monkeypatch.setattr(copier.Worker, "_ask", ask_with_umask)
+    monkeypatch.setattr(Copier81Compatibility, "collect_answers", ask_with_umask)
     try:
         assert create(source, destination, "--defaults") == 2
         stderr = capsys.readouterr().err

@@ -226,7 +226,7 @@ def test_extension_render_error_cleans_destination(
         {"_jinja_extensions": [extension], "marker": str(marker)},
         {"normal.jinja": "{{ explode(_copier_conf.dst_path, marker) }}"},
     )
-    with pytest.raises(ScafTemplateError, match="child.*child filter failed"):
+    with pytest.raises(ScafTemplateError, match="child.*RuntimeError"):
         render(child, {"marker": str(marker)})
     assert not Path(marker.read_text()).exists()
 
