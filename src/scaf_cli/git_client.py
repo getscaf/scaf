@@ -2,6 +2,7 @@ import os
 import subprocess
 from collections.abc import Mapping
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from .errors import ScafResolveError
 
@@ -22,7 +23,15 @@ _REPOSITORY_ENV = {
 }
 
 
+# Git's synthetic origin/HEAD alias can overwrite a fetched branch named HEAD.
+# Store advertised branch refs in a separate namespace during the same clone.
+REMOTE_HEADS = "refs/scaf/heads"
+
+
 class GitClient:
+    def __init__(self, scratch_root: Path | None = None):
+        self._scratch_root = scratch_root
+
     def is_repository(self, path: Path) -> bool:
         try:
             root = self._run(path, "rev-parse", "--show-toplevel")
@@ -31,14 +40,38 @@ class GitClient:
         return Path(root) == path.resolve()
 
     def is_clean(self, path: Path) -> bool:
-        return not self._run(
-            path,
+        status = (
             "--no-optional-locks",
             "status",
             "--porcelain",
             "--untracked-files=all",
             "--ignore-submodules=none",
         )
+        if self._run(path, *status):
+            return False
+
+        entries = self._run(path, "ls-files", "-v", "-z").split("\0")
+        if not any(
+            entry and (entry[0] == "S" or entry[0].islower()) for entry in entries
+        ):
+            return True
+
+        # The original index is staged-clean, but may hide worktree changes.
+        # Compare against a fresh HEAD index without its flags or stat cache.
+        config = (
+            "-c",
+            "core.splitIndex=false",
+            "-c",
+            "core.sparseCheckout=false",
+            "-c",
+            "core.fsmonitor=false",
+            "-c",
+            "core.ignoreStat=false",
+        )
+        with TemporaryDirectory(dir=self._scratch_root) as scratch:
+            index = Path(scratch) / "index"
+            self._run(path, *config, "read-tree", "HEAD", index=index)
+            return not self._run(path, *config, *status, index=index)
 
     def head(self, path: Path) -> str:
         # Unlike rev-parse HEAD, an exact lookup cannot fall back to a tag
@@ -70,6 +103,8 @@ class GitClient:
             "--no-checkout",
             "--origin",
             "origin",
+            "--config",
+            f"remote.origin.fetch=+refs/heads/*:{REMOTE_HEADS}/*",
             "--",
             locator,
             str(destination),
@@ -78,7 +113,7 @@ class GitClient:
     def checkout(self, path: Path, commit: str) -> None:
         self._run(path, "checkout", "--detach", commit, "--")
 
-    def _run(self, path: Path | None, *args: str) -> str:
+    def _run(self, path: Path | None, *args: str, index: Path | None = None) -> str:
         command = ["git", *args]
         where = f" in {str(path)!r}" if path is not None else ""
         env = {
@@ -87,6 +122,8 @@ class GitClient:
             if key not in _REPOSITORY_ENV
         }
         env["LC_ALL"] = "C"
+        if index is not None:
+            env["GIT_INDEX_FILE"] = str(index)
         try:
             result = subprocess.run(  # nosec B603
                 command,

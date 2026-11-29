@@ -29,7 +29,7 @@ def test_relative_parent_uses_invocation_directory(tmp_path, repository, monkeyp
     monkeypatch.chdir(repo)
     with ResolutionWorkspace(tmp_path / "workspace") as workspace:
         source = workspace.resolve("./template", None, tmp_path)
-        assert source.root == repo
+        assert source.root.is_relative_to(workspace.root)
         assert source.resolved_locator == str(repo)
         assert source.commit == head
 
@@ -57,6 +57,25 @@ def test_normalized_relative_path_does_not_become_a_different_locator(tmp_path, 
         source = workspace.resolve(f"./{name}", None, tmp_path)
         assert source.locator == f"./{name}"
         assert workspace.resolve(source.locator, None, tmp_path).commit == head
+
+
+def test_relative_locator_resolves_symlinks_before_parent_segments(tmp_path):
+    parent = tmp_path / "parent"
+    parent.mkdir()
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    target = elsewhere / "nested"
+    target.mkdir()
+    (parent / "link").symlink_to(target, target_is_directory=True)
+    expected = init_repository(elsewhere / "child")
+    decoy = init_repository(parent / "child")
+    head = commit_files(expected, {"copier.yaml": "{}\n"}, "expected")
+    commit_files(decoy, {"copier.yaml": "# wrong repository\n"}, "decoy")
+    with ResolutionWorkspace(tmp_path / "workspace") as workspace:
+        source = workspace.resolve("link/../child", None, parent)
+        assert source.resolved_locator == str(expected)
+        assert source.locator == "link/../child"
+        assert workspace.resolve(source.locator, None, parent).commit == head
 
 
 def test_absolute_path_is_canonicalized(tmp_path, repository):
@@ -126,6 +145,30 @@ def test_file_remote_handles_branches_tags_and_head(tmp_path, repository, monkey
     assert not list(scratch.iterdir())
 
 
+@pytest.mark.parametrize("real_head_branch", [True, False])
+def test_remote_distinguishes_real_head_branch_from_default_alias(
+    tmp_path, repository, real_head_branch
+):
+    repo, first, head = repository
+    bare = tmp_path / "remote.git"
+    git(tmp_path, "clone", "--bare", str(repo), str(bare))
+    if real_head_branch:
+        # Git's porcelain reserves HEAD, but servers can advertise this exact ref.
+        git(bare, "update-ref", "refs/heads/HEAD", first)
+    with ResolutionWorkspace(tmp_path / "workspace") as workspace:
+        assert workspace.resolve(bare.as_uri(), "HEAD", tmp_path).commit == head
+        if real_head_branch:
+            source = workspace.resolve(bare.as_uri(), "refs/heads/HEAD", tmp_path)
+            assert (source.selector_kind, source.selected_ref, source.commit) == (
+                "branch",
+                "HEAD",
+                first,
+            )
+        else:
+            with pytest.raises(ScafResolveError, match="refs/heads/HEAD"):
+                workspace.resolve(bare.as_uri(), "refs/heads/HEAD", tmp_path)
+
+
 def test_remote_without_default_head_can_resolve_a_branch_or_tag(tmp_path, repository):
     repo, first, head = repository
     create_tag(repo, "1.0", first)
@@ -164,6 +207,41 @@ def test_rejects_dirty_local_repository(tmp_path, repository, state):
     with ResolutionWorkspace(tmp_path / "workspace") as workspace:
         with pytest.raises(ScafResolveError, match="dirty"):
             workspace.resolve(str(repo), None, tmp_path)
+
+
+def test_committed_checkout_excludes_ignored_template_files(tmp_path, repository):
+    repo, _, _ = repository
+    head = commit_files(repo, {".gitignore": "copier.yaml\n"}, "ignore local config")
+    (repo / "copier.yaml").write_text("# uncommitted template config\n")
+    with ResolutionWorkspace(tmp_path / "workspace") as workspace:
+        source = workspace.resolve(str(repo), None, tmp_path)
+        assert source.commit == head
+        assert not (source.root / "copier.yaml").exists()
+    assert not source.root.exists()
+    assert (repo / "copier.yaml").is_file()
+
+
+@pytest.mark.parametrize("flag", ["assume-unchanged", "skip-worktree"])
+@pytest.mark.parametrize("change", ["edit", "delete"])
+def test_hidden_tracked_changes_are_dirty(tmp_path, repository, flag, change):
+    repo, _, _ = repository
+    filename = "hidden file\ntracked"
+    head = commit_files(repo, {filename: "committed\n"}, "track hidden file")
+    git(repo, "update-index", f"--{flag}", "--", filename)
+    flags_before = git(repo, "ls-files", "-v", "--", filename)
+    with ResolutionWorkspace(tmp_path / "workspace") as workspace:
+        assert workspace.resolve(str(repo), None, tmp_path).commit == head
+        path = repo / filename
+        if change == "edit":
+            path.write_text("modified\n")
+        else:
+            path.unlink()
+        assert git(repo, "status", "--porcelain") == ""
+        with pytest.raises(ScafResolveError, match="dirty"):
+            workspace.resolve(str(repo), None, tmp_path)
+        source = workspace.resolve(str(repo), None, tmp_path, require_clean=False)
+        assert (source.root / filename).read_text() == "committed\n"
+    assert git(repo, "ls-files", "-v", "--", filename) == flags_before
 
 
 @pytest.mark.parametrize("state", ["missing", "non-git", "unborn", "nested"])

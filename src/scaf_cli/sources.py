@@ -10,7 +10,7 @@ from typing import ContextManager, Literal, TypeVar
 from packaging.version import InvalidVersion, Version
 
 from .errors import ScafResolveError
-from .git_client import GitClient
+from .git_client import REMOTE_HEADS, GitClient
 
 VALID_REQUEST_KINDS = frozenset({"omitted", "branch", "tag", "commit"})
 
@@ -66,7 +66,7 @@ class ResolutionWorkspace:
     def __init__(self, root: Path):
         self.root = root.resolve()
         self._stack = ExitStack()
-        self._git = GitClient()
+        self._git = GitClient(scratch_root=self.root)
 
     def __enter__(self):
         self.root.mkdir(parents=True, exist_ok=True)
@@ -103,11 +103,17 @@ class ResolutionWorkspace:
                     path = path.resolve()
                     locator = str(path)
                 else:
-                    locator = os.path.normpath(resolved_locator)
+                    path = (base / path).resolve(strict=True)
+                    normalized = os.path.normpath(resolved_locator)
                     # Preserve the local interpretation when this is re-resolved.
-                    if _is_remote(locator) or locator.startswith(("git+", "~")):
-                        locator = "./" + locator
-                    path = (base / locator).resolve()
+                    if _is_remote(normalized) or normalized.startswith(("git+", "~")):
+                        normalized = "./" + normalized
+                    try:
+                        if (base / normalized).resolve(strict=True) == path:
+                            locator = normalized
+                    except (OSError, RuntimeError):
+                        # Lexical normalization may discard a symlink before '..'.
+                        pass
                 resolved_locator = str(path)
                 if not self._git.is_repository(path):
                     raise ScafResolveError(
@@ -119,11 +125,9 @@ class ResolutionWorkspace:
                     raise ScafResolveError("local Git working tree is dirty")
 
             kind, selected_ref, commit = self._select(path, requested_ref, head, remote)
-            if remote:
-                self._git.checkout(path, commit)
-            elif not require_clean or commit != head:
+            if not remote:
                 path = self._clone(resolved_locator)
-                self._git.checkout(path, commit)
+            self._git.checkout(path, commit)
         except (ScafResolveError, OSError, ValueError, RuntimeError) as error:
             raise ScafResolveError(
                 f"Cannot resolve {resolved_locator!r} with ref {requested_ref!r}: {error}"
@@ -168,7 +172,7 @@ class ResolutionWorkspace:
                 return "omitted", "HEAD", head or self._git.head(path)
             return "omitted", tag, self._git.resolve_commit(path, f"refs/tags/{tag}")
 
-        branch_namespace = "refs/remotes/origin" if remote else "refs/heads"
+        branch_namespace = REMOTE_HEADS if remote else "refs/heads"
         branches = self._git.list_refs(path, branch_namespace)
         if ref.startswith("refs/heads/"):
             name = ref.removeprefix("refs/heads/")
@@ -183,7 +187,7 @@ class ResolutionWorkspace:
             raise ScafResolveError(
                 f"Ambiguous ref {ref!r}; use refs/heads/{name} or refs/tags/{name}"
             )
-        if branch_match and not (remote and name == "HEAD"):
+        if branch_match:
             return "branch", name, branches[name]
         if tag_match:
             return "tag", name, self._git.resolve_commit(path, f"refs/tags/{name}")
