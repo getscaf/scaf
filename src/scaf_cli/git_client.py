@@ -53,8 +53,21 @@ class GitClient:
             return False
 
     def has_uncommitted_path(self, path: Path, relative: str) -> bool:
-        pathspec = ("--", relative)
-        entries = self._index_entries(path, *pathspec)
+        pathspec = ("--", f":(literal){relative}")
+        # Sparse processing can hide skip-worktree on a file that is present.
+        index_output = self._run(
+            path,
+            "-c",
+            "core.sparseCheckout=false",
+            "-c",
+            "index.sparse=false",
+            "ls-files",
+            "-v",
+            "-z",
+            *pathspec,
+        )
+        # Even a literal pathspec matches descendants if it names a directory.
+        entries = [entry for entry in index_output.split("\0") if entry[2:] == relative]
         # -v uses S for skip-worktree and s when assume-unchanged is set too.
         if any(entry.startswith(("S ", "s ")) for entry in entries):
             raise ScafResolveError(

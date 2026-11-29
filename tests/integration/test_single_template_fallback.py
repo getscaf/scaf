@@ -326,6 +326,23 @@ def test_sparse_single_template_renders_the_full_selected_commit(
     assert (destination / "other/file").read_text() == "selected"
 
 
+def test_sparse_manifest_named_directory_does_not_block_single_tag(
+    tmp_path, isolate_git_config
+):
+    source = create_copier_template(tmp_path / "template", {}, {"kept/file": "single"})
+    git(source, "tag", "v1.0.0")
+    commit_files(source, {"scaf.yaml/fixture": "not a manifest"}, "Add fixture only")
+    git(source, "sparse-checkout", "set", "--cone", "kept")
+    assert not (source / "scaf.yaml").exists()
+    assert git(source, "ls-files", "-v", "--", "scaf.yaml") == "S scaf.yaml/fixture"
+    assert not git(source, "status", "--porcelain")
+
+    destination = tmp_path / "output"
+    assert create(source, destination, "--defaults", "--vcs-ref", "v1.0.0") == 0
+    assert (destination / "kept/file").read_text() == "single"
+    assert not (destination / ".scaf").exists()
+
+
 def test_sparse_omission_has_undetermined_manifest_state_at_single_tag(
     tmp_path, isolate_git_config, capsys
 ):
@@ -407,8 +424,9 @@ def test_answer_merge_compares_nested_value_types(
 
 
 @pytest.mark.parametrize("ref", ["HEAD", "v1.0.0"])
-def test_deleted_manifest_flagged_skip_worktree_fails_closed_in_cone_mode(
-    tmp_path, isolate_git_config, capsys, ref
+@pytest.mark.parametrize("delete_manifest", [False, True], ids=["present", "deleted"])
+def test_manifest_flagged_skip_worktree_fails_closed_in_cone_mode(
+    tmp_path, isolate_git_config, capsys, ref, delete_manifest
 ):
     source = create_copier_template(tmp_path / "template", {}, {"kept/file": "single"})
     git(source, "tag", "v1.0.0")
@@ -416,8 +434,9 @@ def test_deleted_manifest_flagged_skip_worktree_fails_closed_in_cone_mode(
     git(source, "sparse-checkout", "set", "--cone", "kept")
     assert (source / "scaf.yaml").is_file()
     git(source, "update-index", "--skip-worktree", "scaf.yaml")
-    (source / "scaf.yaml").unlink()
-    assert git(source, "ls-files", "-v", "--", "scaf.yaml") == "S scaf.yaml"
+    if delete_manifest:
+        (source / "scaf.yaml").unlink()
+    assert (source / "scaf.yaml").exists() is (not delete_manifest)
     destination = tmp_path / "output"
     assert create(source, destination, "--defaults", "--vcs-ref", ref) == 2
     stderr = capsys.readouterr().err
