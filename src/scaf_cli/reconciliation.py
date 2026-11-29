@@ -84,6 +84,25 @@ def _check_file_unchanged(expected: os.stat_result, actual: os.stat_result) -> N
         raise ScafValidationError("Current file changed during inspection.")
 
 
+def read_file_at(parent_fd: int, name: str, entry: os.stat_result) -> FileSnapshot:
+    """Read a freshly lstat'ed regular file without following its name."""
+    if not stat.S_ISREG(entry.st_mode):
+        if stat.S_ISLNK(entry.st_mode):
+            kind = "symlink"
+        elif stat.S_ISDIR(entry.st_mode):
+            kind = "directory"
+        else:
+            kind = "special file"
+        raise ScafValidationError(f"Expected a regular file, found {kind}.")
+    # NONBLOCK also avoids hanging if a regular entry became a FIFO.
+    fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent_fd)
+    with os.fdopen(fd, "rb") as current:
+        _check_file_unchanged(entry, os.fstat(fd))
+        snapshot = FileSnapshot(current.read(), stat.S_IMODE(entry.st_mode))
+        _check_file_unchanged(entry, os.lstat(name, dir_fd=parent_fd))
+    return snapshot
+
+
 def _require_no_case_alias(parent_fd: int, name: str) -> None:
     folded = name.casefold()
     alias = min(
@@ -157,25 +176,7 @@ def read_snapshot(
             except FileNotFoundError:
                 entry = None
 
-        if entry is None:
-            snapshot = None
-        else:
-            if not stat.S_ISREG(entry.st_mode):
-                if stat.S_ISLNK(entry.st_mode):
-                    kind = "symlink"
-                elif stat.S_ISDIR(entry.st_mode):
-                    kind = "directory"
-                else:
-                    kind = "special file"
-                raise ScafValidationError(f"Expected a regular file, found {kind}.")
-            # NONBLOCK also avoids hanging if a regular entry became a FIFO.
-            fd = os.open(
-                name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent_fd
-            )
-            opened.callback(os.close, fd)
-            _check_file_unchanged(entry, os.fstat(fd))
-            with os.fdopen(fd, "rb", closefd=False) as current:
-                snapshot = FileSnapshot(current.read(), stat.S_IMODE(entry.st_mode))
+        snapshot = None if entry is None else read_file_at(parent_fd, name, entry)
 
         if check_case:
             for ancestor_fd, ancestor, _ in ancestors:

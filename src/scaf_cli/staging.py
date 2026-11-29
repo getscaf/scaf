@@ -71,10 +71,16 @@ def _require_same_directory(
         raise OSError(errno.ESTALE, "Directory identity changed during cleanup", name)
 
 
-def _rmdir_verified(name: str, parent_fd: int, expected: os.stat_result) -> None:
+def _rmdir_verified(
+    name: str,
+    parent_fd: int,
+    expected: os.stat_result,
+    *,
+    rmdir: Callable[..., None] | None = None,
+) -> None:
     actual = os.stat(name, dir_fd=parent_fd, follow_symlinks=False)
     _require_same_directory(expected, actual, name)
-    os.rmdir(name, dir_fd=parent_fd)
+    (rmdir or os.rmdir)(name, dir_fd=parent_fd)
 
 
 def _remove_contents(fd: int, *, repair: bool = False) -> None:

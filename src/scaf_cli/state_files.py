@@ -2,7 +2,7 @@ import hashlib
 import json
 import re
 import stat
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Literal
@@ -148,31 +148,40 @@ def build_project_state(
     )
 
 
-def _dump_yaml(path: Path, data: Mapping[str, object]) -> None:
-    path.write_text(yaml.safe_dump(dict(data), sort_keys=False), encoding="utf-8")
+def serialize_project_state(state: ProjectState) -> dict[str, bytes]:
+    """Encode state files by path relative to the metadata directory."""
 
+    def encode_yaml(data: Mapping[str, object]) -> bytes:
+        return yaml.safe_dump(dict(data), sort_keys=False).encode("utf-8")
 
-def write_project_state(project_root: Path, state: ProjectState) -> None:
-    """Write metadata into a fresh candidate, not an existing project."""
-    metadata = project_root / ".scaf"
-    metadata.mkdir()
-    answers = metadata / "answers"
-    answers.mkdir()
-    _dump_yaml(metadata / "manifest.yml", state.manifest)
-    _dump_yaml(metadata / "lock.yml", state.lock)
+    files = {
+        "manifest.yml": encode_yaml(state.manifest),
+        "lock.yml": encode_yaml(state.lock),
+    }
     for name, values in sorted(state.answers.items()):
         if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name):
             raise ScafValidationError(f"Invalid answer file name {name!r}")
-        _dump_yaml(answers / f"{name}.yml", values)
+        files[f"answers/{name}.yml"] = encode_yaml(values)
     payload = {
         "schema_version": _SCHEMA_VERSION,
         "files": [
             asdict(record) for record in sorted(state.files, key=lambda row: row.path)
         ],
     }
-    (metadata / "state.json").write_text(
-        json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8"
+    files["state.json"] = (json.dumps(payload, indent=2, sort_keys=True) + "\n").encode(
+        "utf-8"
     )
+    return files
+
+
+def write_project_state(project_root: Path, state: ProjectState) -> None:
+    """Write metadata into a fresh candidate, not an existing project."""
+    files = serialize_project_state(state)
+    metadata = project_root / ".scaf"
+    metadata.mkdir()
+    (metadata / "answers").mkdir()
+    for name, content in files.items():
+        (metadata / name).write_bytes(content)
 
 
 def _read_state(project_root: Path, name: str) -> str:
@@ -198,8 +207,10 @@ def _check_yaml_cycles(value: object, active: set[int], seen: set[int]) -> None:
     seen.add(id(value))
 
 
-def _load_mapping(project_root: Path, name: str, *, versioned: bool = True) -> dict:
-    text = _read_state(project_root, name)
+def _load_mapping(
+    read: Callable[[str], str], name: str, *, versioned: bool = True
+) -> dict:
+    text = read(name)
     try:
         if name.endswith(".json"):
             data = json.loads(text)
@@ -254,8 +265,8 @@ def _validate_source(data: object, label: str, *, locked: bool = False) -> None:
             raise ScafValidationError(f"Invalid commit in {label}")
 
 
-def _load_files(project_root: Path) -> tuple[ManagedFileState, ...]:
-    files = _load_mapping(project_root, "state.json").get("files")
+def _load_files(read: Callable[[str], str]) -> tuple[ManagedFileState, ...]:
+    files = _load_mapping(read, "state.json").get("files")
     if not isinstance(files, list):
         raise ScafValidationError("Invalid files list in .scaf/state.json")
     managed = []
@@ -307,8 +318,9 @@ def _load_files(project_root: Path) -> tuple[ManagedFileState, ...]:
     return tuple(sorted(managed, key=lambda row: row.path))
 
 
-def load_project_state(project_root: Path) -> ProjectState:
-    manifest = _load_mapping(project_root, "manifest.yml")
+def deserialize_project_state(read: Callable[[str], str]) -> ProjectState:
+    """Decode state using a reader for paths relative to the metadata directory."""
+    manifest = _load_mapping(read, "manifest.yml")
     _validate_source(manifest.get("parent"), ".scaf/manifest.yml parent")
     # Revalidate dependency names, glob fields, and compose paths with the
     # same parser as scaf.yaml, excluding the snapshot envelope.
@@ -322,7 +334,7 @@ def load_project_state(project_root: Path) -> ProjectState:
     except ScafValidationError as error:
         raise ScafValidationError(f"Invalid .scaf/manifest.yml: {error}") from error
     names = {dependency.name for dependency in parsed.dependencies}
-    lock = _load_mapping(project_root, "lock.yml")
+    lock = _load_mapping(read, "lock.yml")
     _validate_source(lock.get("parent"), ".scaf/lock.yml parent", locked=True)
     children = lock.get("children")
     if not isinstance(children, dict) or children.keys() != names:
@@ -332,7 +344,11 @@ def load_project_state(project_root: Path) -> ProjectState:
     for name in sorted(names):
         _validate_source(children[name], f".scaf/lock.yml child {name!r}", locked=True)
     answers = {
-        name: _load_mapping(project_root, f"answers/{name}.yml", versioned=False)
+        name: _load_mapping(read, f"answers/{name}.yml", versioned=False)
         for name in ("parent", *sorted(names))
     }
-    return ProjectState(manifest, lock, answers, _load_files(project_root))
+    return ProjectState(manifest, lock, answers, _load_files(read))
+
+
+def load_project_state(project_root: Path) -> ProjectState:
+    return deserialize_project_state(lambda name: _read_state(project_root, name))
