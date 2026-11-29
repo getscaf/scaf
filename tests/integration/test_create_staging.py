@@ -37,7 +37,7 @@ def test_candidate_is_complete_in_a_sibling_before_one_rename(tmp_path, monkeypa
     real_rename = staging.rename_directory_noreplace
 
     def render(root):
-        assert root.parent == destination.parent
+        assert root.parent == destination.parent.resolve()
         assert root.name.startswith(".project.scaf-")
         assert not destination.exists()
         _render(root)
@@ -135,9 +135,72 @@ def test_unremovable_staging_reports_leftover_without_masking_render_error(tmp_p
     (leftover,) = tmp_path.glob(".project.scaf-*")
     assert leftover.is_symlink()
     diagnostics = getattr(error, "__notes__", [str(error.__cause__)])
-    assert any(str(leftover) in message for message in diagnostics)
+    assert any(str(tmp_path.resolve() / leftover.name) in msg for msg in diagnostics)
     assert stat.S_IMODE(outside.stat().st_mode) == 0o555
     assert not destination.exists()
+
+
+def test_cleanup_leaves_replacement_staging_directory_untouched(tmp_path):
+    tmp_path = tmp_path.resolve()
+    destination = tmp_path / "project"
+    original = tmp_path / "original"
+    impostor = tmp_path / "impostor"
+    impostor.mkdir()
+    (impostor / "keep").write_bytes(b"not staged")
+    impostor.chmod(0o555)
+    error = ScafTemplateError("parent task failed")
+
+    def fail_task(root):
+        root.rename(original)
+        impostor.rename(root)
+        raise error
+
+    try:
+        with pytest.raises(ScafTemplateError) as raised:
+            staging.stage_create(destination, fail_task)
+        assert raised.value is error
+        leftovers = list(tmp_path.glob(".project.scaf-*"))
+        assert len(leftovers) == 1, "Cleanup removed the replacement directory"
+        (leftover,) = leftovers
+        assert stat.S_IMODE(leftover.stat().st_mode) == 0o555
+        assert (leftover / "keep").read_bytes() == b"not staged"
+        diagnostics = getattr(error, "__notes__", [str(error.__cause__)])
+        assert any(str(leftover) in message for message in diagnostics)
+        assert not destination.exists()
+    finally:
+        for leftover in tmp_path.glob(".project.scaf-*"):
+            leftover.chmod(0o755)
+        if impostor.exists():
+            impostor.chmod(0o755)
+
+
+def test_cleanup_stays_under_resolved_parent_when_alias_is_retargeted(tmp_path):
+    parent = tmp_path / "parent"
+    parent.mkdir()
+    other = tmp_path / "other"
+    other.mkdir()
+    alias = tmp_path / "alias"
+    alias.symlink_to(parent, target_is_directory=True)
+    error = ScafTemplateError("parent task failed")
+
+    def fail_task(root):
+        assert root.parent == parent.resolve()
+        (root / "partial").touch()
+        replacement = other / root.name
+        replacement.mkdir()
+        (replacement / "keep").write_bytes(b"not staged")
+        alias.unlink()
+        alias.symlink_to(other, target_is_directory=True)
+        raise error
+
+    with pytest.raises(ScafTemplateError) as raised:
+        staging.stage_create(alias / "project", fail_task)
+    assert raised.value is error
+    replacements = list(other.iterdir())
+    assert len(replacements) == 1, "Cleanup followed the retargeted alias"
+    (replacement,) = replacements
+    assert (replacement / "keep").read_bytes() == b"not staged"
+    assert list(parent.iterdir()) == []
 
 
 def test_state_error_removes_staging(tmp_path):
@@ -196,10 +259,11 @@ def test_linux_rename_error_removes_candidate_without_fallback(
     tmp_path, monkeypatch, code
 ):
     destination = tmp_path / "project"
+    staging_prefix = str(tmp_path.resolve() / ".project.scaf-")
 
     def renameat2(source_fd, source, destination_fd, target, flags):
         assert (source_fd, destination_fd, flags) == (-100, -100, 1)
-        assert os.fsdecode(source).startswith(str(tmp_path / ".project.scaf-"))
+        assert os.fsdecode(source).startswith(staging_prefix)
         assert target == os.fsencode(destination)
         ctypes.set_errno(code)
         return -1
@@ -213,7 +277,7 @@ def test_linux_rename_error_removes_candidate_without_fallback(
     with pytest.raises(ScafTransactionError) as raised:
         staging.stage_create(destination, _render)
     if code == errno.EACCES:
-        assert str(tmp_path / ".project.scaf-") in str(raised.value)
+        assert staging_prefix in str(raised.value)
         assert str(destination) in str(raised.value)
         assert os.strerror(code) in str(raised.value)
     else:
