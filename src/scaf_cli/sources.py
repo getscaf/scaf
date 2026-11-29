@@ -120,6 +120,10 @@ class ResolutionWorkspace:
                         "not a Git working tree root; use a file:// URL pointing "
                         "to a Git repository instead of a bare path or bundle"
                     )
+                if self._git.is_sparse(path):
+                    raise ScafResolveError(
+                        "sparse checkouts are unsupported; use a full clone"
+                    )
                 head = self._git.head(path)
                 if require_clean and not self._git.is_clean(path):
                     raise ScafResolveError("local Git working tree is dirty")

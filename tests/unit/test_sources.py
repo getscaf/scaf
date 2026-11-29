@@ -225,6 +225,7 @@ def test_committed_checkout_excludes_ignored_template_files(tmp_path, repository
 @pytest.mark.parametrize("change", ["edit", "delete"])
 def test_hidden_tracked_changes_are_dirty(tmp_path, repository, flag, change):
     repo, _, _ = repository
+    git(repo, "config", "core.sparseCheckout", "false")
     filename = "hidden file\ntracked"
     head = commit_files(repo, {filename: "committed\n"}, "track hidden file")
     git(repo, "update-index", f"--{flag}", "--", filename)
@@ -244,29 +245,20 @@ def test_hidden_tracked_changes_are_dirty(tmp_path, repository, flag, change):
     assert git(repo, "ls-files", "-v", "--", filename) == flags_before
 
 
-def test_clean_sparse_worktree_resolves_to_complete_checkout(tmp_path, repository):
+@pytest.mark.parametrize("require_clean", [True, False])
+def test_sparse_worktree_requires_a_full_clone(tmp_path, repository, require_clean):
     repo, _, _ = repository
-    omitted = "excluded/file\r\nname"
-    head = commit_files(
-        repo, {"kept/file": "kept\n", omitted: "committed\n"}, "sparse content"
+    commit_files(
+        repo, {"kept/file": "kept\n", "excluded/file": "excluded\n"}, "sparse content"
     )
     git(repo, "sparse-checkout", "set", "--cone", "--sparse-index", "kept")
-    assert not (repo / omitted).exists()
+    assert not (repo / "excluded/file").exists()
     assert git(repo, "status", "--porcelain") == ""
     with ResolutionWorkspace(tmp_path / "workspace") as workspace:
-        source = workspace.resolve(str(repo), None, tmp_path)
-        assert source.commit == head
-        assert (source.root / omitted).read_text() == "committed\n"
-    assert not (repo / omitted).exists()
-
-    # A sparse omission must not hide edits to a file that is present.
-    tracked = repo / "kept/file"
-    git(repo, "update-index", "--assume-unchanged", "kept/file")
-    tracked.write_text("modified\n")
-    assert git(repo, "status", "--porcelain") == ""
-    with ResolutionWorkspace(tmp_path / "workspace") as workspace:
-        with pytest.raises(ScafResolveError, match="dirty"):
-            workspace.resolve(str(repo), None, tmp_path)
+        with pytest.raises(
+            ScafResolveError, match="sparse checkouts are unsupported.*full clone"
+        ):
+            workspace.resolve(str(repo), None, tmp_path, require_clean=require_clean)
 
 
 def test_cleanliness_check_ignores_its_own_scratch_index(tmp_path, repository):

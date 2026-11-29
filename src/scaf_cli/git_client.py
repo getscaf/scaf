@@ -39,6 +39,19 @@ class GitClient:
             return False
         return Path(root) == path.resolve()
 
+    def is_sparse(self, path: Path) -> bool:
+        return (
+            self._run(
+                path,
+                "config",
+                "--bool",
+                "--default=false",
+                "--get",
+                "core.sparseCheckout",
+            )
+            == "true"
+        )
+
     def is_clean(self, path: Path) -> bool:
         status = (
             "--no-optional-locks",
@@ -67,39 +80,9 @@ class GitClient:
             "-c",
             "core.ignoreStat=false",
         )
-        # In a sparse worktree, an absent skip-worktree entry is expected.
-        # Only carry those omissions over; any flagged file on disk is checked.
-        absent = [
-            entry[2:]
-            for entry in entries
-            if entry.startswith(("S ", "s ")) and not os.path.lexists(path / entry[2:])
-        ]
-        sparse = (
-            absent
-            and self._run(
-                path,
-                "config",
-                "--bool",
-                "--default=false",
-                "--get",
-                "core.sparseCheckout",
-            )
-            == "true"
-        )
         with TemporaryDirectory(dir=self._scratch_root) as scratch:
             index = Path(scratch) / "index"
             self._run(path, *config, "read-tree", "HEAD", index=index)
-            if sparse:
-                self._run(
-                    path,
-                    *config,
-                    "update-index",
-                    "--skip-worktree",
-                    "-z",
-                    "--stdin",
-                    index=index,
-                    stdin="\0".join(absent) + "\0",
-                )
             # Untracked files were covered before creating the scratch index.
             return not self._run(
                 path, *config, *status, "--untracked-files=no", index=index
@@ -145,13 +128,7 @@ class GitClient:
     def checkout(self, path: Path, commit: str) -> None:
         self._run(path, "checkout", "--detach", commit, "--")
 
-    def _run(
-        self,
-        path: Path | None,
-        *args: str,
-        index: Path | None = None,
-        stdin: str | None = None,
-    ) -> str:
+    def _run(self, path: Path | None, *args: str, index: Path | None = None) -> str:
         command = ["git", *args]
         where = f" in {str(path)!r}" if path is not None else ""
         env = {
@@ -168,11 +145,6 @@ class GitClient:
                 cwd=path,
                 env=env,
                 capture_output=True,
-                input=(
-                    stdin.encode("utf-8", "surrogateescape")
-                    if stdin is not None
-                    else None
-                ),
                 check=True,
             )
         except subprocess.CalledProcessError as error:
