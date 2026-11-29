@@ -7,7 +7,8 @@ from pathlib import Path
 
 from .create import CreateOptions, create_project
 from .errors import ScafError
-from .reports import format_validation
+from .preview import PreviewOptions, preview_parent
+from .reports import format_preview, format_validation
 from .validate import validate_parent
 from .version import __version__
 
@@ -24,8 +25,14 @@ def build_parser() -> argparse.ArgumentParser:
     create.add_argument("--answers-file", type=Path)
     create.add_argument("--defaults", action="store_true")
 
-    preview = commands.add_parser("preview")
+    preview = commands.add_parser(
+        "preview",
+        description="Render for an ownership report. Only use with trusted parent and child templates.",
+    )
     preview.add_argument("parent_repo")
+    preview.add_argument("--vcs-ref")
+    preview.add_argument("--answers-file", type=Path)
+    preview.add_argument("--defaults", action="store_true")
 
     validate = commands.add_parser("validate")
     validate.add_argument("parent_repo_or_path")
@@ -56,6 +63,14 @@ def main(argv: Sequence[str] | None = None) -> int:
                 ),
                 Path.cwd(),
             )
+        elif args.command == "preview":
+            report = preview_parent(
+                PreviewOptions(
+                    args.parent_repo, args.vcs_ref, args.answers_file, args.defaults
+                ),
+                Path.cwd(),
+            )
+            print(format_preview(report))
         elif args.command == "validate":
             report = validate_parent(args.parent_repo_or_path, args.offline, Path.cwd())
             print(format_validation(report))
