@@ -19,7 +19,7 @@ Before installing, ensure these dependencies are available:
 - Bash
 - curl >= 7.8.0
 - make >= 3.8
-- Python 3 >= 3.6
+- Python 3 >= 3.10
 - Docker >= 19.0
 - Git >= 2.0
 - rsync >= 3.2.0
@@ -154,8 +154,10 @@ must still have clean working trees.
 
 - `scaf --upgrade` runs `uv tool install --force "git+https://github.com/sixfeetup/scaf.git@main"`.
   When `PREFERRED_BIN_FOLDER` is set, it is passed to uv as `UV_TOOL_BIN_DIR`.
-- `scaf --uninstall` runs `uv tool uninstall scaf`. It also removes any pre-uv
-  launcher at `${PREFERRED_BIN_FOLDER:-$HOME/.local/bin}/scaf`.
+- `scaf --uninstall` runs `uv tool uninstall scaf`, then checks
+  `${PREFERRED_BIN_FOLDER:-$HOME/.local/bin}/scaf`. It removes only a recognized
+  pre-uv launcher. If the entry is a symlink or an unrecognized file, Scaf
+  leaves it in place and reports the path.
 
 ## Contributing
 

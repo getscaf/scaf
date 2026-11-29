@@ -1,3 +1,4 @@
+import os
 import subprocess
 from unittest.mock import Mock
 
@@ -118,28 +119,125 @@ def test_upgrade_runs_uv_and_preserves_bin_selection(preferred, monkeypatch):
     assert run.call_args.kwargs["env"]["UV_TOOL_BIN_DIR"] == (preferred or "uv bin")
 
 
-@pytest.mark.parametrize("use_preferred", [True, False])
-def test_uninstall_runs_uv_and_removes_pre_uv_launcher(
-    use_preferred, tmp_path, monkeypatch
-):
+# Opening lines and help text from the pre-uv launcher in git history.
+LEGACY_SCRIPT = """#!/usr/bin/env bash
+
+# Check python is available
+if ! command -v python3 &>/dev/null && ! command -v python &>/dev/null; then
+    echo "Missing python3 command. Please install python3."
+    exit 1;
+fi
+
+print_help() {
+  cat << EOF
+Usage: $0 project_slug [OPTIONS] [TEMPLATE]
+
+Scaf - Project scaffolding CLI tool
+EOF
+}
+"""
+
+
+@pytest.fixture
+def legacy_bin(tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(tmp_path))
-    if use_preferred:
+    monkeypatch.delenv("PREFERRED_BIN_FOLDER", raising=False)
+    monkeypatch.setattr(subprocess, "run", Mock())
+    bin_dir = tmp_path / ".local" / "bin"
+    bin_dir.parent.mkdir()
+    return bin_dir
+
+
+@pytest.mark.parametrize("location", ["preferred", "default", "symlinked bin"])
+def test_uninstall_runs_uv_before_removing_pre_uv_launcher(
+    location, tmp_path, monkeypatch, legacy_bin
+):
+    bin_dir = legacy_bin
+    if location == "preferred":
         bin_dir = tmp_path / "preferred"
         monkeypatch.setenv("PREFERRED_BIN_FOLDER", str(bin_dir))
+    if location == "symlinked bin":
+        target_dir = tmp_path / "dotfiles-bin"
+        target_dir.mkdir()
+        bin_dir.symlink_to(target_dir, target_is_directory=True)
     else:
-        bin_dir = tmp_path / ".local" / "bin"
-        monkeypatch.delenv("PREFERRED_BIN_FOLDER", raising=False)
-    bin_dir.mkdir(parents=True)
+        bin_dir.mkdir()
     launcher = bin_dir / "scaf"
-    launcher.write_text("pre-uv shell script")
-    run = Mock()
-    monkeypatch.setattr(subprocess, "run", run)
+    launcher.write_text(LEGACY_SCRIPT)
+
+    def uninstall(*args, **kwargs):
+        assert launcher.read_text() == LEGACY_SCRIPT
+
+    subprocess.run.side_effect = uninstall
 
     assert main(["--uninstall"]) == 0
 
-    assert run.call_count == 1
-    assert run.call_args.args == (["uv", "tool", "uninstall", "scaf"],)
+    assert subprocess.run.call_count == 1
+    assert subprocess.run.call_args.args == (["uv", "tool", "uninstall", "scaf"],)
     assert not launcher.exists()
+    if location == "symlinked bin":
+        assert bin_dir.is_symlink()
+        assert not (target_dir / "scaf").exists()
+
+
+@pytest.mark.parametrize("symlink", [False, True])
+def test_uninstall_keeps_unrecognized_launcher_with_notice(
+    symlink, tmp_path, legacy_bin, capsys
+):
+    legacy_bin.mkdir()
+    launcher = legacy_bin / "scaf"
+    if symlink:
+        target = tmp_path / "target"
+        target.write_text(LEGACY_SCRIPT)
+        launcher.symlink_to(target)
+    else:
+        launcher.write_text("#!/usr/bin/env bash\nprintf 'not Scaf'\n")
+
+    assert main(["--uninstall"]) == 0
+
+    assert launcher.is_symlink() is symlink
+    if symlink:
+        assert target.read_text() == LEGACY_SCRIPT
+    else:
+        assert launcher.read_text() == "#!/usr/bin/env bash\nprintf 'not Scaf'\n"
+    output = capsys.readouterr()
+    assert str(launcher) in output.out + output.err
+
+
+def test_uninstall_missing_launcher_is_quiet(legacy_bin, capsys):
+    legacy_bin.mkdir()
+
+    assert main(["--uninstall"]) == 0
+
+    subprocess.run.assert_called_once()
+    assert not (legacy_bin / "scaf").exists()
+    output = capsys.readouterr()
+    assert not output.out and not output.err
+
+
+def test_uninstall_keeps_launcher_replaced_between_stat_and_open(
+    legacy_bin, monkeypatch, capsys
+):
+    legacy_bin.mkdir()
+    launcher = legacy_bin / "scaf"
+    launcher.write_text(LEGACY_SCRIPT)
+    replacement = legacy_bin / "replacement"
+    replacement.write_text(LEGACY_SCRIPT)
+    real_open = os.open
+
+    def replace_on_open(path, flags, *args, **kwargs):
+        if os.fspath(path) in ("scaf", str(launcher)):
+            os.replace(replacement, launcher)
+        return real_open(path, flags, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "open", replace_on_open)
+        assert main(["--uninstall"]) == 0
+
+    assert not replacement.exists()
+    assert launcher.read_text() == LEGACY_SCRIPT
+    output = capsys.readouterr()
+    assert str(launcher) in output.out + output.err
 
 
 def test_upgrade_reports_uv_failure_as_cli_error(monkeypatch, capsys):

@@ -52,7 +52,7 @@ def installer_env(tmp_path):
         (tools / command).symlink_to(shutil.which(command))
     for command, version in {
         "make": "4.0",
-        "python3": "3.6.0",
+        "python3": "3.10.0",
         "docker": "20.0.0",
         "rsync": "3.2.0",
     }.items():
@@ -145,6 +145,7 @@ def test_installer_maps_preferred_bin_directory_and_installs_selected_ref(
         ),
         (("python3",), {"rsync": "2.6.9"}, ["python3", "rsync>=3.2.0 but found 2.6.9"]),
         ((), {"docker": "unknown"}, ["docker>=19.0 but found "]),
+        ((), {"python3": "3.9.0"}, ["python3>=3.10 but found 3.9.0"]),
     ],
 )
 def test_installer_reports_all_missing_or_outdated_dependencies(

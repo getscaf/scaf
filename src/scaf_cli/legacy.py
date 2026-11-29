@@ -1,5 +1,7 @@
+import errno
 import os
 import re
+import stat
 import subprocess  # nosec B404
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
@@ -80,6 +82,52 @@ def normalize_legacy_argv(argv: Sequence[str]) -> LegacyInvocation:
     )
 
 
+def _remove_legacy_launcher(launcher: Path) -> None:
+    try:
+        # The bin directory itself may be a symlink. Anchor all entry operations
+        # to the directory we opened, without following a symlink at `scaf`.
+        bin_fd = os.open(launcher.parent, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            if _unlink_recognized_script(bin_fd, launcher.name):
+                return
+        finally:
+            os.close(bin_fd)
+    except FileNotFoundError:
+        return
+    except OSError as error:
+        raise ScafError(
+            f"Cannot remove legacy launcher '{launcher}': {error}"
+        ) from error
+    print(f"Leaving '{launcher}' in place: not a verified pre-uv Scaf launcher.")
+
+
+def _unlink_recognized_script(bin_fd: int, name: str) -> bool:
+    entry = os.lstat(name, dir_fd=bin_fd)
+    if not stat.S_ISREG(entry.st_mode):
+        return False
+    try:
+        fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=bin_fd)
+    except OSError as error:
+        if error.errno in (errno.ELOOP, errno.EACCES, errno.EPERM):
+            return False
+        raise
+    try:
+        if not os.path.samestat(entry, os.fstat(fd)):
+            return False
+        prefix = os.read(fd, 4096)
+        # Shebang and help heading from the historical single-file launcher.
+        if not prefix.startswith(b"#!/usr/bin/env bash\n") or (
+            b"\nScaf - Project scaffolding CLI tool\n" not in prefix
+        ):
+            return False
+        if not os.path.samestat(entry, os.lstat(name, dir_fd=bin_fd)):
+            return False
+        os.unlink(name, dir_fd=bin_fd)
+        return True
+    finally:
+        os.close(fd)
+
+
 def run_maintenance(*, upgrade: bool) -> None:
     env = os.environ.copy()
     preferred = env.get("PREFERRED_BIN_FOLDER")
@@ -96,11 +144,4 @@ def run_maintenance(*, upgrade: bool) -> None:
     finally:
         if not upgrade:
             bin_dir = Path(preferred) if preferred else Path.home() / ".local" / "bin"
-            launcher = bin_dir / "scaf"
-            try:
-                if not launcher.is_symlink() and launcher.is_file():
-                    launcher.unlink(missing_ok=True)
-            except OSError as error:
-                raise ScafError(
-                    f"Cannot remove legacy launcher '{launcher}': {error}"
-                ) from error
+            _remove_legacy_launcher(bin_dir / "scaf")

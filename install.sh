@@ -6,7 +6,7 @@ PREFERRED_BIN_FOLDER="${PREFERRED_BIN_FOLDER:-${HOME:-}/.local/bin}"
 DESTINATION="$PREFERRED_BIN_FOLDER/scaf"
 
 # Use "name>=version" or just "name" if no version is required.
-dependencies=(bash 'curl>=7.8.0' 'make>=3.8' 'python3>=3.6' 'docker>=19.0' 'git>=2.0' 'rsync>=3.2.0')
+dependencies=(bash 'curl>=7.8.0' 'make>=3.8' 'python3>=3.10' 'docker>=19.0' 'git>=2.0' 'rsync>=3.2.0')
 
 debug() {
     if [ -n "${DEBUG:-}" ]; then
