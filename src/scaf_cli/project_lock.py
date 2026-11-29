@@ -73,13 +73,15 @@ def _locked_metadata(root: Directory) -> Iterator[LockedProject]:
     with ExitStack() as opened:
         with describe("lock project at", path):
             metadata = opened.enter_context(root.child(".scaf"))
+            metadata.verify_binding()
             entry = require_kind(metadata, _LOCK)
-            fd = os.open(
-                _LOCK,
-                os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK,
-                0o600,
-                dir_fd=metadata.fd,
-            )
+            flags = os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK
+            if entry is None:
+                fd = transaction_fs.file_ops.open_create(
+                    _LOCK, flags, 0o600, dir_fd=metadata.fd, path=path
+                )
+            else:
+                fd = os.open(_LOCK, flags, dir_fd=metadata.fd)
             opened.callback(os.close, fd)
             project = LockedProject(root, metadata, fd, os.getpid())
             if not stat.S_ISREG(os.fstat(fd).st_mode):

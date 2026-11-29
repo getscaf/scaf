@@ -10,6 +10,7 @@ import yaml
 from yaml.error import Mark
 
 from . import parent_tasks, staging
+from .answer_values import exact_values_equal
 from .candidate import (
     AnswerInputs,
     CandidateRequest,
@@ -35,31 +36,6 @@ class CreateOptions:
     answers_file: Path | None
     defaults: bool
     injected_answers: Mapping[str, object]
-
-
-_ANSWER_SCALARS = (type(None), bool, int, float, str)
-
-
-def _answers_equal(left: object, right: object) -> bool:
-    kind = type(left)
-    if kind is not type(right):
-        return False
-    if kind in _ANSWER_SCALARS:
-        return left == right
-    if kind is list:
-        return len(left) == len(right) and all(
-            _answers_equal(a, b) for a, b in zip(left, right)
-        )
-    if kind is dict:
-        if any(type(key) not in _ANSWER_SCALARS for key in (*left, *right)):
-            return False
-        right_by_typed_key = {(type(key), key): value for key, value in right.items()}
-        return len(left) == len(right) and all(
-            (type(key), key) in right_by_typed_key
-            and _answers_equal(value, right_by_typed_key[type(key), key])
-            for key, value in left.items()
-        )
-    return False
 
 
 def load_create_answers(
@@ -91,7 +67,7 @@ def load_create_answers(
                 )
             data = loaded
     for key, value in injected.items():
-        if key in data and not _answers_equal(data[key], value):
+        if key in data and not exact_values_equal(data[key], value):
             raise ScafAnswerError(
                 f"Answer {key!r} differs between the answers file and injected data; supply it once or make the values match."
             )

@@ -1,4 +1,9 @@
-"""Restart recovery for composed projects, under the project lock."""
+"""Restart recovery for composed projects, under the project lock.
+
+The journal records which directories were absent at prepare, not their later
+inode identities. Cold rollback can remove a real, empty directory created by
+another program at that exact recorded path; it never removes one recursively.
+"""
 
 from pathlib import Path
 

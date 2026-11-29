@@ -1,9 +1,10 @@
 """Capture and apply project metadata without replacing the whole .scaf directory."""
 
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 
 import yaml
 
+from .answer_values import exact_values_equal
 from .errors import ScafTransactionError, ScafUpdateConflictError, ScafValidationError
 from .reconciliation import FileSnapshot
 from .state_files import (
@@ -11,14 +12,7 @@ from .state_files import (
     deserialize_project_state,
     serialize_project_state,
 )
-from .transaction_fs import (
-    Directory,
-    Progress,
-    describe,
-    remove_scratch,
-    require_kind,
-    scratch_name,
-)
+from .transaction_fs import Directory, Progress, describe, restore_file, scratch_name
 
 _BASE_FILES = {"manifest.yml", "lock.yml", "state.json"}
 
@@ -26,8 +20,7 @@ _BASE_FILES = {"manifest.yml", "lock.yml", "state.json"}
 @dataclass(frozen=True)
 class StateSnapshot:
     files: dict[str, FileSnapshot]
-    has_answers: bool
-    state: ProjectState | None
+    state: ProjectState
 
 
 def capture_live_state(metadata: Directory, previous: ProjectState) -> StateSnapshot:
@@ -41,27 +34,28 @@ def capture_live_state(metadata: Directory, previous: ProjectState) -> StateSnap
             return file.content.decode("utf-8")
 
     try:
-        has_answers = require_kind(metadata, "answers", is_directory=True) is not None
-        if all(metadata.entry(name) is None for name in _BASE_FILES):
-            with metadata.child("answers", missing_ok=True) as answers:
-                if answers is not None and any(
-                    name.endswith(".yml") for name in answers.names()
-                ):
-                    raise ScafValidationError(
-                        "Answer files exist without the core state files."
-                    )
-            return StateSnapshot({}, has_answers, None)
         current = deserialize_project_state(read)
+        equal = exact_values_equal(
+            tuple(asdict(row) for row in current.files),
+            tuple(asdict(row) for row in previous.files),
+        ) and all(
+            exact_values_equal(dict(left), dict(right))
+            for left, right in (
+                (current.manifest, previous.manifest),
+                (current.lock, previous.lock),
+                (current.answers, previous.answers),
+            )
+        )
     except (ScafValidationError, OSError, UnicodeError, RecursionError):
         # State parser errors can contain raw YAML source text.
         raise ScafUpdateConflictError(
             "Cannot verify stored project state in .scaf; it is missing, unsafe, or invalid."
         ) from None
-    if current != previous:
+    if not equal:
         raise ScafUpdateConflictError(
             "Stored project state in .scaf changed since planning."
         )
-    return StateSnapshot(files, has_answers, current)
+    return StateSnapshot(files, current)
 
 
 def candidate_state(result: ProjectState) -> StateSnapshot:
@@ -82,7 +76,7 @@ def candidate_state(result: ProjectState) -> StateSnapshot:
         raise ScafTransactionError(
             "Cannot serialize valid candidate project state."
         ) from None
-    return StateSnapshot(files, True, parsed)
+    return StateSnapshot(files, parsed)
 
 
 def _decode_state(files: dict[str, FileSnapshot]) -> ProjectState:
@@ -99,37 +93,27 @@ def _decode_state(files: dict[str, FileSnapshot]) -> ProjectState:
 
 
 def write_state_snapshot(directory: Directory, snapshot: StateSnapshot) -> None:
-    if snapshot.has_answers:
-        directory.mkdir("answers", 0o700)
+    directory.mkdir("answers", 0o700)
     for name, data in snapshot.files.items():
         with directory.parent(name) as (parent, basename):
             parent.write(basename, data)
-    if snapshot.has_answers:
-        with directory.child("answers") as answers:
-            answers.sync()
+    with directory.child("answers") as answers:
+        answers.sync()
     directory.sync()
 
 
-def read_state_snapshot(
-    directory: Directory, *, expect_absent: bool = False
-) -> StateSnapshot:
+def read_state_snapshot(directory: Directory) -> StateSnapshot:
     try:
         files = {}
-        with directory.child("answers", missing_ok=True) as answers:
-            if answers is not None:
-                for name in answers.names():
-                    files[f"answers/{name}"] = answers.require_file(name)
-            has_answers = answers is not None
+        with directory.child("answers") as answers:
+            for name in answers.names():
+                files[f"answers/{name}"] = answers.require_file(name)
         for name in directory.names():
             if name != "answers":
                 if name not in _BASE_FILES:
                     raise ScafValidationError("Unexpected snapshot files.")
                 files[name] = directory.require_file(name)
-        if expect_absent:
-            if files:
-                raise ScafValidationError("Unexpected files for absent state.")
-            return StateSnapshot(files, has_answers, None)
-        return StateSnapshot(files, has_answers, _decode_state(files))
+        return StateSnapshot(files, _decode_state(files))
     except (ScafValidationError, OSError, ValueError, KeyError, RecursionError):
         raise ScafTransactionError(
             f"Invalid state snapshot {str(directory.path)!r}."
@@ -143,7 +127,7 @@ class StateChanges:
     identifier: str
     first_id: int
 
-    def _paths(self, target: StateSnapshot | None = None) -> list[tuple[str, str]]:
+    def _paths(self, target: StateSnapshot) -> list[tuple[str, str]]:
         names = sorted(
             self.previous.files.keys() | self.result.files.keys(),
             key=lambda name: (name == "state.json", name),
@@ -152,87 +136,56 @@ class StateChanges:
             (name, scratch_name(self.identifier, number))
             for number, name in enumerate(names, self.first_id)
         ]
-        if target is not None:
-            # Remove stale answers before writing new names, including
-            # dependency renames that only change capitalization.
-            paths.sort(key=lambda row: row[0] in target.files)
+        # Remove stale answers before writing new names, including
+        # dependency renames that only change capitalization.
+        paths.sort(key=lambda row: row[0] in target.files)
         return paths
 
-    def validate_targets(self, metadata: Directory, progress: Progress | None) -> None:
-        with describe("validate state rollback at", metadata.path):
-            require_kind(metadata, "answers", is_directory=True)
-            for name, scratch in self._paths():
-                with metadata.parent(name) as (parent, basename):
-                    if parent is not None:
-                        require_kind(parent, basename)
-                        if (
-                            progress is None
-                            or parent.path / scratch in progress.scratch
-                        ):
-                            require_kind(parent, scratch)
-
     def apply(self, metadata: Directory, progress: Progress) -> None:
-        with describe("persist project state at", metadata.path):
-            current = require_kind(metadata, "answers", is_directory=True)
-            if (current is not None) != self.previous.has_answers:
-                raise ScafTransactionError(
-                    "Project state directory .scaf/answers changed since preparation."
-                )
-            if current is None:
-                metadata.mkdir("answers", 0o700, progress)
-            for name, scratch in self._paths(self.result):
+        for name, scratch in self._paths(self.result):
+            with describe("persist project state", metadata.path / name):
                 with metadata.parent(
                     name, check_case=name not in self.previous.files
                 ) as (parent, basename):
-                    if parent is None or parent.snapshot(
-                        basename
-                    ) != self.previous.files.get(name):
-                        raise ScafTransactionError(
-                            f"Stored state {name!r} changed since preparation."
-                        )
+                    if parent is None:
+                        raise ScafValidationError("Stored state ancestor is missing.")
+                    previous = self.previous.files.get(name)
                     candidate = self.result.files.get(name)
                     if candidate is None:
-                        parent.unlink(basename, progress)
+                        parent.delete_file(basename, previous, progress=progress)
                     else:
+                        parent.expect_file(basename, previous)
                         parent.write(
-                            basename, candidate, scratch=scratch, progress=progress
+                            basename,
+                            candidate,
+                            scratch=scratch,
+                            progress=progress,
+                            before=previous,
                         )
 
-    def restore(self, metadata: Directory, progress: Progress | None) -> None:
-        with describe("restore project state at", metadata.path):
-            if (
-                progress is None
-                and self.previous.has_answers
-                and metadata.entry("answers") is None
-            ):
-                metadata.mkdir("answers", 0o700)
-            for name, scratch in self._paths(self.previous):
-                previous = self.previous.files.get(name)
-                with metadata.parent(name, check_case=previous is not None) as (
-                    parent,
-                    basename,
-                ):
+    def verify_applied(self, metadata: Directory, progress: Progress) -> None:
+        for name, _ in self._paths(self.result):
+            with describe("verify persisted project state", metadata.path / name):
+                with metadata.parent(name) as (parent, basename):
                     if parent is None:
-                        continue
-                    require_kind(parent, basename)
-                    remove_scratch(parent, scratch, progress)
-                    if (
-                        progress is not None
-                        and parent.path / basename not in progress.changed
-                    ):
-                        continue
-                    if previous is not None:
-                        parent.write(basename, previous, scratch=scratch)
-                    elif basename in parent.names():
-                        # lstat by itself also finds case aliases on APFS.
-                        parent.unlink(basename)
-                    else:
-                        parent.sync()
-            if not self.previous.has_answers and (
-                progress is None or metadata.path / "answers" in progress.changed
-            ):
-                entry = require_kind(metadata, "answers", is_directory=True)
-                if entry is not None:
-                    metadata.rmdir("answers", entry, retain_nonempty=True)
-                else:
-                    metadata.sync()
+                        raise ScafValidationError("Stored state ancestor is missing.")
+                    progress.require_parent(parent, basename)
+                    parent.expect_file(
+                        basename, self.result.files.get(name), exact_name=True
+                    )
+
+    def restore(self, metadata: Directory, progress: Progress | None) -> None:
+        for name, scratch in self._paths(self.previous):
+            with describe("restore project state", metadata.path / name):
+                with metadata.parent(name) as (parent, basename):
+                    if parent is None:
+                        raise ScafValidationError("Stored state ancestor is missing.")
+                    restore_file(
+                        parent,
+                        basename,
+                        self.previous.files.get(name),
+                        self.result.files.get(name),
+                        scratch,
+                        progress,
+                        exact_name=True,
+                    )

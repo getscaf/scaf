@@ -338,63 +338,155 @@ def test_terminal_cleanup_failure_does_not_roll_back(
     assert journals(tmp_path) == []
 
 
-def test_commit_recheck_preserves_external_replacement(tmp_path, project):
+@pytest.mark.parametrize("timing", ["before commit", "during scratch fsync"])
+def test_commit_recheck_preserves_external_replacement(
+    tmp_path, project, monkeypatch, timing
+):
     previous, plan = project
     with project_lock(tmp_path):
         transaction = prepare_transaction(tmp_path, plan, previous)
-        put(tmp_path, "existing/update", b"external replacement", 0o711)
-        expected = snapshot(tmp_path)
+
+        def edit():
+            put(tmp_path, "existing/update", b"external replacement", 0o711)
+
+        if timing == "before commit":
+            edit()
+        else:
+            monkeypatch.setattr(
+                transaction_fs,
+                "file_ops",
+                FailingFileOps(
+                    transaction_fs.file_ops, after=("fsync", "/existing/update", edit)
+                ),
+            )
         with pytest.raises(ScafTransactionError, match="existing/update"):
             commit_transaction(transaction)
-        assert snapshot(tmp_path) == expected
+        assert (tmp_path / "existing/update").read_bytes() == b"external replacement"
+        assert stat.S_IMODE((tmp_path / "existing/update").stat().st_mode) == 0o711
+        assert transaction.journal_root.is_dir()
+        assert not list((tmp_path / "existing").glob("*.scaf-tmp"))
+        with pytest.raises(ScafTransactionError, match="existing/update"):
+            recover_transactions(tmp_path)
+        put(tmp_path, "existing/update", b"old bytes", 0o751)
+        recover_transactions(tmp_path)
     assert not (tmp_path / ".github").exists()
     assert journals(tmp_path) == []
 
 
 @pytest.mark.parametrize("when", ["commit", "rollback"])
-def test_retargeted_ancestor_is_not_followed(tmp_path, project, monkeypatch, when):
-    previous, plan = project
+def test_retargeted_ancestor_is_not_followed(tmp_path, monkeypatch, when):
+    root = tmp_path / "project"
+    root.mkdir()
+    previous, plan = fixture_project(root)
     outside = tmp_path / "out-of-tree"
     sentinel = put(outside, "update", b"sentinel", 0o600)
 
     def swap():
-        (tmp_path / "existing").rename(tmp_path / "moved")
-        (tmp_path / "existing").symlink_to(outside, target_is_directory=True)
+        (root / "existing").rename(tmp_path / "moved")
+        (root / "existing").symlink_to(outside, target_is_directory=True)
 
-    with project_lock(tmp_path):
-        transaction = prepare_transaction(tmp_path, plan, previous)
+    with project_lock(root):
+        transaction = prepare_transaction(root, plan, previous)
         if when == "commit":
             swap()
         else:
             inject(monkeypatch, ("write", "/.scaf/state.json", swap))
         with pytest.raises(ScafTransactionError, match="existing"):
             commit_transaction(transaction)
-        assert journals(tmp_path) == [transaction.journal_root.name]
+        assert journals(root) == [transaction.journal_root.name]
         assert sentinel.read_bytes() == b"sentinel"
         assert stat.S_IMODE(sentinel.stat().st_mode) == 0o600
 
 
-def test_records_absent_previous_state_and_restores_absence(tmp_path, monkeypatch):
+@pytest.mark.parametrize("timing", ["scratch", "before marker"])
+def test_commit_rejects_detached_previously_checked_ancestor(
+    tmp_path, monkeypatch, timing
+):
+    root = tmp_path / "project"
+    root.mkdir()
+    previous, plan = fixture_project(root)
+    moved = tmp_path / "moved"
+    sentinel = put(tmp_path / "outside", "update", b"outside sentinel", 0o600)
+
+    def swap():
+        (root / "existing").rename(moved)
+        if timing == "before marker":
+            # An intact real directory with identical bytes is not the one
+            # whose entries we committed and fsynced.
+            put(root, "existing/update", b"replacement", 0o644)
+        else:
+            (root / "existing").symlink_to(sentinel.parent, target_is_directory=True)
+
+    with project_lock(root):
+        transaction = prepare_transaction(root, plan, previous)
+        path = "/existing/update" if timing == "scratch" else "/.scaf/state.json"
+        monkeypatch.setattr(
+            transaction_fs,
+            "file_ops",
+            FailingFileOps(transaction_fs.file_ops, after=("fsync", path, swap)),
+        )
+        with pytest.raises(ScafTransactionError, match="existing"):
+            commit_transaction(transaction)
+        assert journals(root) == [transaction.journal_root.name]
+        assert sentinel.read_bytes() == b"outside sentinel"
+        if timing == "scratch":
+            assert (moved / "update").read_bytes() == b"old bytes"
+            assert load_project_state(root) == previous
+        else:
+            assert (moved / "update").read_bytes() == b"replacement"
+            assert (root / "existing/update").read_bytes() == b"replacement"
+
+
+def test_live_rollback_leaves_unrelated_mkdir_target(tmp_path, project):
+    previous, plan = project
+    with project_lock(tmp_path):
+        transaction = prepare_transaction(tmp_path, plan, previous)
+        (tmp_path / ".github").mkdir()
+        with pytest.raises(ScafTransactionError, match="Directory target"):
+            commit_transaction(transaction)
+    assert (tmp_path / ".github").is_dir()
+    assert not (tmp_path / ".github/workflows").exists()
+    assert journals(tmp_path) == []
+
+
+def test_rejects_absent_previous_state(tmp_path):
     (tmp_path / ".scaf").mkdir()
     previous = state("old")
     plan = ReconciliationPlan((), state("new"))
-    with project_lock(tmp_path):
-        transaction = prepare_transaction(tmp_path, plan, previous)
-        assert (
-            json.loads((transaction.journal_root / "operations.json").read_bytes())[
-                "metadata"
-            ]["previous_state_absent"]
-            is True
-        )
-        inject(monkeypatch, ("write", "/.scaf/state.json"))
-        with pytest.raises(ScafTransactionError, match="injected"):
-            commit_transaction(transaction)
-        assert {entry.name for entry in (tmp_path / ".scaf").iterdir()} == {
-            "transactions",
-            "scaf.lock",
-        }
-        commit_transaction(prepare_transaction(tmp_path, plan, previous))
-    assert load_project_state(tmp_path) == plan.result_state
+    with project_lock(tmp_path), pytest.raises(ScafUpdateConflictError, match="state"):
+        prepare_transaction(tmp_path, plan, previous)
+    assert journals(tmp_path) == []
+
+
+@pytest.mark.parametrize(
+    "old_value,new_value", [(True, 1), (1, 1.0), ({True: [1]}, {1: [1]})]
+)
+def test_prepare_detects_type_only_changes_in_previous_answers(
+    tmp_path, old_value, new_value
+):
+    previous = replace(state("old"), answers={"parent": {"value": old_value}})
+    current = replace(previous, answers={"parent": {"value": new_value}})
+    write_project_state(tmp_path, current)
+    original = snapshot(tmp_path)
+    with (
+        project_lock(tmp_path),
+        pytest.raises(ScafUpdateConflictError, match="changed since planning"),
+    ):
+        prepare_transaction(tmp_path, ReconciliationPlan((), state("new")), previous)
+    assert snapshot(tmp_path) == original
+    assert journals(tmp_path) == []
+
+
+def test_prepare_checks_managed_state_field_types(tmp_path, project):
+    previous, plan = project
+    first, *remaining = previous.files
+    previous = replace(previous, files=(replace(first, executable=1), *remaining))
+    with (
+        project_lock(tmp_path),
+        pytest.raises(ScafUpdateConflictError, match="changed since planning"),
+    ):
+        prepare_transaction(tmp_path, plan, previous)
+    assert journals(tmp_path) == []
 
 
 def test_prepare_does_not_treat_answer_files_without_core_state_as_absent(

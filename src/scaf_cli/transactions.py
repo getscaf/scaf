@@ -2,7 +2,7 @@
 
 import secrets
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -28,10 +28,9 @@ from .transaction_fs import (
     Progress,
     describe,
     open_project_root,
-    remove_scratch,
     require_kind,
-    scratch_name,
 )
+from .transaction_operations import apply_operation, restore_operation, verify_operation
 from .transaction_state import candidate_state, capture_live_state
 
 
@@ -110,10 +109,11 @@ def prepare_transaction(
     project = require_project_lock(project_root)
     location = project.metadata.path / "transactions"
     identifier = secrets.token_hex(8)
+    previous = capture_live_state(project.metadata, previous_state)
     journal = Journal(
         identifier,
         _operations(project.root, plan, previous_state),
-        capture_live_state(project.metadata, previous_state),
+        previous,
         candidate_state(plan.result_state),
     )
     temporary = f".{identifier}.tmp"
@@ -136,9 +136,9 @@ def prepare_transaction(
                     _validate_location(project, transactions, directory)
                     transactions.rename(directory, prepared)
             except (OSError, ScafTransactionError, ScafValidationError) as error:
-                if location / temporary in progress.changed:
+                if (expected := progress.created.get(location / temporary)) is not None:
                     try:
-                        transactions.remove_tree(temporary)
+                        transactions.remove_tree(temporary, expected=expected)
                     except ScafTransactionError as cleanup:
                         raise ScafTransactionError(
                             f"Preparation failed: {error}; temporary journal cleanup failed: {cleanup}"
@@ -228,15 +228,22 @@ def _validate_location(
 
 
 def commit_transaction(transaction: PreparedTransaction) -> None:
-    with _open_prepared(transaction) as (project, transactions, directory, journal):
-        progress = Progress()
+    with (
+        _open_prepared(transaction) as (project, transactions, directory, journal),
+        ExitStack() as leases,
+    ):
+        progress = Progress(leases)
         terminal = f"{journal.identifier}.committed"
         try:
             for op in journal.operations:
                 _validate_location(project, transactions, directory)
-                _apply_operation(project.root, journal.identifier, op, progress)
+                apply_operation(project.root, journal.identifier, op, progress)
             _validate_location(project, transactions, directory)
-            journal.state_changes.apply(project.metadata, progress)
+            state_changes = journal.state_changes
+            state_changes.apply(project.metadata, progress)
+            state_changes.verify_applied(project.metadata, progress)
+            for op in journal.operations:
+                verify_operation(project.root, op, progress)
             _validate_location(project, transactions, directory)
             transactions.rename(directory, terminal)
         except ScafTransactionError as error:
@@ -246,34 +253,6 @@ def commit_transaction(transaction: PreparedTransaction) -> None:
         # A successfully renamed marker is terminal even if this sync fails.
         transactions.sync()
         transactions.remove_tree(terminal)
-
-
-def _apply_operation(
-    root: Directory, identifier: str, op: Operation, progress: Progress
-) -> None:
-    with describe(f"{op.kind} managed path", root.path / op.path):
-        with root.parent(op.path, check_case=op.backup is None) as (parent, name):
-            if parent is None:
-                raise ScafValidationError(
-                    "Expected prepared parent directory is missing."
-                )
-            if op.kind == "mkdir":
-                if parent.entry(name) is not None:
-                    raise ScafValidationError("Directory target is no longer absent.")
-                parent.mkdir(name, 0o777, progress)
-            elif parent.snapshot(name) != op.backup:
-                raise ScafValidationError(
-                    "Current bytes or mode differ from the prepared backup or expected absence."
-                )
-            elif op.kind == "write":
-                parent.write(
-                    name,
-                    op.candidate,
-                    scratch=scratch_name(identifier, op.number),
-                    progress=progress,
-                )
-            else:
-                parent.unlink(name, progress)
 
 
 def rollback_transaction(transaction: PreparedTransaction) -> None:
@@ -319,15 +298,9 @@ def _rollback(
     progress: Progress | None,
 ) -> None:
     _validate_location(project, transactions, directory)
-    # Refuse unsafe ancestors before restoring anything, even if the normal
-    # commit path never reached a particular operation.
-    root = project.root
-    for op in journal.operations:
-        _validate_rollback_target(root, journal.identifier, op, progress)
-    journal.state_changes.validate_targets(project.metadata, progress)
     for op in reversed(journal.operations):
         _validate_location(project, transactions, directory)
-        _restore_operation(root, journal.identifier, op, progress)
+        restore_operation(project.root, journal.identifier, op, progress)
     _validate_location(project, transactions, directory)
     journal.state_changes.restore(project.metadata, progress)
     _validate_location(project, transactions, directory)
@@ -335,47 +308,3 @@ def _rollback(
     transactions.rename(directory, terminal)
     transactions.sync()
     transactions.remove_tree(terminal)
-
-
-def _validate_rollback_target(
-    root: Directory, identifier: str, op: Operation, progress: Progress | None
-) -> None:
-    with describe("validate rollback path", root.path / op.path):
-        with root.parent(op.path, check_case=op.backup is None) as (parent, name):
-            if parent is not None:
-                require_kind(parent, name, is_directory=op.kind == "mkdir")
-                if op.kind != "mkdir":
-                    scratch = scratch_name(identifier, op.number)
-                    if progress is None or parent.path / scratch in progress.scratch:
-                        require_kind(parent, scratch)
-            elif op.backup is not None:
-                raise ScafValidationError(
-                    "Cannot restore backup: managed ancestor is missing."
-                )
-
-
-def _restore_operation(
-    root: Directory, identifier: str, op: Operation, progress: Progress | None
-) -> None:
-    with describe("roll back managed path", root.path / op.path):
-        with root.parent(op.path, check_case=op.backup is None) as (parent, name):
-            if parent is None:
-                if op.backup is not None:
-                    raise ScafValidationError(
-                        "Cannot restore backup: managed ancestor is missing."
-                    )
-                return
-            entry = require_kind(parent, name, is_directory=op.kind == "mkdir")
-            scratch = scratch_name(identifier, op.number)
-            if op.kind != "mkdir":
-                remove_scratch(parent, scratch, progress)
-            if progress is not None and parent.path / name not in progress.changed:
-                return
-            if op.backup is not None:
-                parent.write(name, op.backup, scratch=scratch)
-            elif entry is None:
-                parent.sync()
-            elif op.kind == "mkdir":
-                parent.rmdir(name, entry, retain_nonempty=True)
-            else:
-                parent.unlink(name)

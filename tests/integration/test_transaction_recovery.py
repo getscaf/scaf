@@ -55,6 +55,43 @@ def test_reverse_rollback_retains_nonempty_and_preexisting_directories(tmp_path)
     assert snapshot(tmp_path) == {**original, ".github/notes": (b"unmanaged", 0o600)}
 
 
+@pytest.mark.parametrize(
+    "path,content,mode",
+    [
+        ("existing/update", b"unrelated edit", 0o751),
+        ("existing/update", b"replacement", 0o711),
+        ("old.txt", b"unexpected delete target", 0o640),
+        (".github/workflows/ci.yml", b"unrelated new file", 0o644),
+        (".scaf/answers/parent.yml", b"value: private-external\n", 0o644),
+    ],
+)
+def test_restart_rollback_preserves_conflicting_files(tmp_path, path, content, mode):
+    previous, plan = fixture_project(tmp_path)
+    with project_lock(tmp_path):
+        transaction = prepare_transaction(tmp_path, plan, previous)
+    target = put(tmp_path, path, content, mode)
+    original = (target.read_bytes(), target.stat().st_mode)
+    with project_lock(tmp_path):
+        for _ in range(2):
+            with pytest.raises(ScafTransactionError, match=path) as failure:
+                recover_transactions(tmp_path)
+            assert content.decode().strip() not in str(failure.value)
+            assert transaction.journal_root.is_dir()
+            assert (target.read_bytes(), target.stat().st_mode) == original
+
+
+def test_restart_rollback_does_not_rewrite_files_already_at_before_state(tmp_path):
+    previous, plan = fixture_project(tmp_path)
+    paths = [tmp_path / path for path in snapshot(tmp_path)]
+    identity = [path.stat().st_ino for path in paths]
+    with project_lock(tmp_path):
+        transaction = prepare_transaction(tmp_path, plan, previous)
+    with project_lock(tmp_path):
+        recover_transactions(tmp_path)
+    assert not transaction.journal_root.exists()
+    assert [path.stat().st_ino for path in paths] == identity
+
+
 def test_recovery_requires_held_lock(tmp_path):
     previous, plan = fixture_project(tmp_path)
     with project_lock(tmp_path):
@@ -201,6 +238,7 @@ with project_lock(root):
         "symlink state",
         "missing backup",
         "lost prior state",
+        "obsolete absence flag",
     ],
 )
 def test_invalid_journal_blocks_recovery_without_touching_project(tmp_path, damage):
@@ -237,10 +275,12 @@ def test_invalid_journal_blocks_recovery_without_touching_project(tmp_path, dama
             target = root / "previous-state/state.json"
             target.unlink()
             target.symlink_to(tmp_path / ".scaf/state.json")
-        elif damage == "lost prior state":
+        elif damage in {"lost prior state", "obsolete absence flag"}:
             for path in (root / "previous-state").rglob("*"):
                 if path.is_file():
                     path.unlink()
+            if damage == "obsolete absence flag":
+                record["metadata"]["previous_state_absent"] = True
         raw = json.dumps(record)
         if damage == "duplicate JSON key":
             raw = raw.replace(

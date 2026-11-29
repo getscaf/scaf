@@ -82,11 +82,7 @@ class Journal:
         all_paths = {}
         prefixes = {}
         new_ancestors = set()
-        previous = (
-            {row.path: row for row in self.previous.state.files}
-            if self.previous.state is not None
-            else None
-        )
+        previous = {row.path: row for row in self.previous.state.files}
         result = {row.path: row for row in self.result.state.files}
         for op in self.operations:
             parts = managed_path(op.path).split("/")
@@ -108,7 +104,7 @@ class Journal:
                 )
             if op.kind == "delete" and op.path in result:
                 raise ScafValidationError("Journal deletion is still in result state.")
-            if op.kind != "mkdir" and previous is not None:
+            if op.kind != "mkdir":
                 managed = previous.get(op.path)
                 if (op.backup is None) != (managed is None) or (
                     managed is not None and not matches_managed(op.backup, managed)
@@ -173,15 +169,12 @@ def write_journal(directory: Directory, journal: Journal) -> None:
     ):
         with directory.child(name) as destination:
             write_state_snapshot(destination, snapshot)
-    metadata = dict(_METADATA)
-    if journal.previous.state is None:
-        metadata["previous_state_absent"] = True
     data = {
         "schema_version": _VERSION,
         "transaction_id": journal.identifier,
         "operations": [op.record() for op in journal.operations],
         "created_entries": _created_entries(journal.operations),
-        "metadata": metadata,
+        "metadata": _METADATA,
     }
     directory.write(
         "operations.json",
@@ -270,17 +263,11 @@ def read_journal(directory: Directory, identifier: str) -> Journal:
             or not _is_integer(data["schema_version"])
             or data["schema_version"] != _VERSION
             or data["transaction_id"] != identifier
-            or not isinstance(data["metadata"], dict)
+            or data["metadata"] != _METADATA
             or not isinstance(data["operations"], list)
             or set(directory.names()) != _ENTRIES
         ):
             raise ScafValidationError("Invalid or unsupported journal schema.")
-        metadata = data["metadata"]
-        absent = "previous_state_absent" in metadata
-        if (
-            absent and metadata.pop("previous_state_absent") is not True
-        ) or metadata != _METADATA:
-            raise ScafValidationError("Invalid journal metadata fields.")
         with (
             directory.child("backups") as backups,
             directory.child("candidates") as candidates,
@@ -292,7 +279,7 @@ def read_journal(directory: Directory, identifier: str) -> Journal:
             directory.child(_METADATA["previous"]) as previous_dir,
             directory.child(_METADATA["result"]) as result_dir,
         ):
-            previous = read_state_snapshot(previous_dir, expect_absent=absent)
+            previous = read_state_snapshot(previous_dir)
             result = read_state_snapshot(result_dir)
         journal = Journal(identifier, operations, previous, result)
         journal.validate_operations()

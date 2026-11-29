@@ -2,10 +2,11 @@
 
 
 class FailingFileOps:
-    def __init__(self, real, *faults):
+    def __init__(self, real, *faults, after=None):
         self.real = real
         self.faults = list(faults)
         self.calls = []
+        self.after = after
 
     def __getattr__(self, action):
         operation = getattr(self.real, action)
@@ -25,6 +26,12 @@ class FailingFileOps:
                         if callable(trigger):
                             trigger()
                     raise OSError(f"injected {name}: {suffix}")
-            return operation(*args, path=path, **kwargs)
+            result = operation(*args, path=path, **kwargs)
+            if self.after is not None:
+                name, suffix, callback = self.after
+                if action == name and path.endswith(suffix):
+                    self.after = None
+                    callback()
+            return result
 
         return run

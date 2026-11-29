@@ -17,6 +17,9 @@ from .staging import _DIRECTORY_FLAGS, _require_same_directory, _rmdir_verified
 class FileOps:
     """Filesystem adapter. Paths label the operation; syscalls use descriptors."""
 
+    def open_create(self, name, flags, mode, *, dir_fd, path):
+        return os.open(name, flags | os.O_CREAT, mode, dir_fd=dir_fd)
+
     def write(self, fd, content, *, path):
         with os.fdopen(os.dup(fd), "wb") as output:
             output.write(content)
@@ -75,14 +78,37 @@ def open_project_root(path: Path) -> Iterator["Directory"]:
 
 @dataclass
 class Progress:
-    changed: set[Path] = field(default_factory=set)
+    leases: ExitStack | None = None
+    created: dict[Path, os.stat_result] = field(default_factory=dict)
+    parents: dict[Path, tuple[tuple[int, int], ...]] = field(default_factory=dict)
     scratch: set[Path] = field(default_factory=set)
+    _pinned: set[tuple[int, int]] = field(default_factory=set)
+
+    def record_parent(self, directory: "Directory", name: str) -> None:
+        for ancestor in directory.chain():
+            self.pin(ancestor)
+        self.parents[directory.path / name] = directory.identity()
+
+    def pin(self, directory: "Directory") -> None:
+        if self.leases is None:
+            return
+        identity = directory.inode()
+        if identity not in self._pinned:
+            # Prevent recycling of an identity before final verification.
+            self.leases.callback(os.close, os.dup(directory.fd))
+            self._pinned.add(identity)
+
+    def require_parent(self, directory: "Directory", name: str) -> None:
+        path = directory.path / name
+        if path in self.parents and self.parents[path] != directory.identity():
+            raise ScafTransactionError(f"Ancestor identity changed for {str(path)!r}.")
 
 
 @dataclass(frozen=True)
 class Directory:
     fd: int
     path: Path
+    ancestor: "Directory | None" = None
 
     def entry(self, name: str) -> os.stat_result | None:
         try:
@@ -99,6 +125,29 @@ class Directory:
             _require_same_directory(
                 os.fstat(child.fd), os.lstat(name, dir_fd=self.fd), name
             )
+
+    def verify_binding(self) -> None:
+        for current in self.chain():
+            if current.ancestor is not None:
+                current.ancestor.verify_child(current)
+            else:
+                with describe("verify project root", current.path):
+                    _require_same_directory(
+                        os.fstat(current.fd), current.path.lstat(), str(current.path)
+                    )
+
+    def chain(self) -> Iterator["Directory"]:
+        current = self
+        while current is not None:
+            yield current
+            current = current.ancestor
+
+    def inode(self) -> tuple[int, int]:
+        entry = os.fstat(self.fd)
+        return entry.st_dev, entry.st_ino
+
+    def identity(self) -> tuple[tuple[int, int], ...]:
+        return tuple(directory.inode() for directory in self.chain())
 
     @contextmanager
     def child(
@@ -119,7 +168,7 @@ class Directory:
                     f"Directory {name!r} appeared during inspection."
                 )
             _require_same_directory(expected, os.fstat(fd), name)
-            directory = Directory(fd, self.path / name)
+            directory = Directory(fd, self.path / name, self)
             self.verify_child(directory)
             yield directory
         finally:
@@ -143,9 +192,20 @@ class Directory:
                 _require_no_case_alias(parent.fd, name)
             yield parent, name
 
-    def snapshot(self, name: str) -> FileSnapshot | None:
+    def snapshot(self, name: str, *, exact_name: bool = False) -> FileSnapshot | None:
         entry = self.entry(name)
+        if entry is not None and exact_name and name not in self.names():
+            # Case-insensitive filesystems may resolve a differently cased answer name.
+            return None
         return None if entry is None else read_file_at(self.fd, name, entry)
+
+    def expect_file(
+        self, name: str, expected: FileSnapshot | None, *, exact_name: bool = False
+    ) -> None:
+        self.verify_binding()
+        if self.snapshot(name, exact_name=exact_name) != expected:
+            raise ScafValidationError(f"Target {str(self.path / name)!r} changed.")
+        self.verify_binding()
 
     def require_file(self, name: str) -> FileSnapshot:
         result = self.snapshot(name)
@@ -159,10 +219,18 @@ class Directory:
 
     def mkdir(self, name: str, mode: int, progress: Progress | None = None) -> None:
         with describe("create directory", self.path / name):
+            if progress is not None:
+                progress.record_parent(self, name)
+            self.verify_binding()
             file_ops.mkdir(name, mode, dir_fd=self.fd, path=self.path / name)
             if progress is not None:
-                progress.changed.add(self.path / name)
+                progress.created[self.path / name] = os.lstat(name, dir_fd=self.fd)
             with self.child(name) as created:
+                if progress is not None:
+                    _require_same_directory(
+                        progress.created[created.path], os.fstat(created.fd), name
+                    )
+                    progress.pin(created)
                 created.sync()
             self.sync()
 
@@ -170,6 +238,7 @@ class Directory:
         path = self.path / destination
         name = source.path.name
         with describe("rename journal to", path):
+            self.verify_binding()
             self.verify_child(source)
             if self.entry(destination) is not None:
                 raise FileExistsError(
@@ -184,19 +253,25 @@ class Directory:
         *,
         scratch: str | None = None,
         progress: Progress | None = None,
+        before: FileSnapshot | None = None,
+        exact_name: bool = False,
     ) -> None:
         """Create a new journal file, or durably replace a live file via its sibling."""
         path = self.path / name
         with describe("write file", path):
-            fd = os.open(
+            if progress is not None and scratch is not None:
+                progress.record_parent(self, name)
+            self.verify_binding()
+            fd = file_ops.open_create(
                 scratch or name,
-                os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
+                os.O_WRONLY | os.O_EXCL | os.O_NOFOLLOW,
                 0o600,
                 dir_fd=self.fd,
+                path=path,
             )
-            if progress is not None and scratch is not None:
-                progress.scratch.add(self.path / scratch)
             try:
+                if progress is not None and scratch is not None:
+                    progress.scratch.add(self.path / scratch)
                 file_ops.write(fd, data.content, path=path)
                 file_ops.chmod(fd, data.mode, path=path)
                 if stat.S_IMODE(os.fstat(fd).st_mode) != data.mode:
@@ -206,18 +281,31 @@ class Directory:
                 os.close(fd)
         if scratch is not None:
             with describe("replace file", path):
+                self.expect_file(name, before, exact_name=exact_name)
                 file_ops.replace(scratch, name, dir_fd=self.fd, path=path)
                 if progress is not None:
                     progress.scratch.remove(self.path / scratch)
-                    progress.changed.add(path)
                 self.sync()
 
-    def unlink(self, name: str, progress: Progress | None = None) -> None:
+    def delete_file(
+        self,
+        name: str,
+        before: FileSnapshot,
+        *,
+        progress: Progress | None = None,
+        exact_name: bool = False,
+    ) -> None:
+        with describe("delete file", self.path / name):
+            if progress is not None:
+                progress.record_parent(self, name)
+            self.expect_file(name, before, exact_name=exact_name)
+            self.unlink(name)
+
+    def unlink(self, name: str) -> None:
         path = self.path / name
         with describe("delete file", path):
+            self.verify_binding()
             file_ops.unlink(name, dir_fd=self.fd, path=path)
-            if progress is not None:
-                progress.changed.add(path)
             self.sync()
 
     def rmdir(
@@ -225,6 +313,7 @@ class Directory:
     ) -> None:
         path = self.path / name
         with describe("remove directory", path):
+            self.verify_binding()
             try:
                 _rmdir_verified(
                     name, self.fd, expected, rmdir=partial(file_ops.rmdir, path=path)
@@ -237,10 +326,12 @@ class Directory:
                     raise
             self.sync()
 
-    def remove_tree(self, name: str) -> None:
+    def remove_tree(self, name: str, *, expected: os.stat_result | None = None) -> None:
         """Remove verified journal directories only, without traversing links."""
         with describe("clean up journal", self.path / name):
             with self.child(name) as directory:
+                if expected is not None:
+                    _require_same_directory(expected, os.fstat(directory.fd), name)
                 for entry in directory.names():
                     if stat.S_ISDIR(os.lstat(entry, dir_fd=directory.fd).st_mode):
                         directory.remove_tree(entry)
@@ -271,3 +362,36 @@ def remove_scratch(directory: Directory, name: str, progress: Progress | None) -
         directory, name
     ) is not None:
         directory.unlink(name)
+
+
+def restore_file(
+    directory: Directory,
+    name: str,
+    before: FileSnapshot | None,
+    after: FileSnapshot | None,
+    scratch: str,
+    progress: Progress | None,
+    *,
+    exact_name: bool = False,
+) -> None:
+    """Undo only a recognizable after-state; do not rewrite the before-state."""
+    with describe("restore file", directory.path / name):
+        directory.verify_binding()
+        if progress is not None:
+            progress.require_parent(directory, name)
+        remove_scratch(directory, scratch, progress)
+        current = directory.snapshot(name, exact_name=exact_name)
+        if current == before:
+            # May already be restored by an interrupted rollback whose last
+            # directory update was not yet durable.
+            directory.sync()
+        elif current != after:
+            raise ScafValidationError(
+                "File matches neither the original nor the candidate state."
+            )
+        elif before is None:
+            directory.delete_file(name, after, exact_name=exact_name)
+        else:
+            directory.write(
+                name, before, scratch=scratch, before=after, exact_name=exact_name
+            )
