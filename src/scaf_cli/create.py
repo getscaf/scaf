@@ -7,6 +7,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 import yaml
+from yaml.error import MarkedYAMLError
 
 from . import parent_tasks, staging
 from .candidate import (
@@ -61,26 +62,54 @@ def _answers_equal(left: object, right: object) -> bool:
     return False
 
 
+def _answers_yaml_diagnostic(path: Path, error: MarkedYAMLError) -> str:
+    mark = error.problem_mark or error.context_mark
+    location = f"{path}:{mark.line + 1}:{mark.column + 1}" if mark else str(path)
+    problem = error.problem or "invalid YAML"
+    # A mark's string representation shows the source line. The problem can
+    # also quote input (e.g. a tag, alias, duplicate key, or unexpected token).
+    for prefix in (
+        "Duplicate YAML key",
+        "could not determine a constructor for the tag",
+        "found undefined alias",
+        "found undefined tag handle",
+        "duplicate tag handle",
+        "found character",
+        "found unknown escape character",
+    ):
+        if problem.startswith(prefix + " "):
+            problem = prefix
+            break
+    problem = problem.split(", but found ", 1)[0].split(": ", 1)[0]
+    return f"{location}: {problem}"
+
+
 def load_create_answers(
     path: Path | None, injected: Mapping[str, object]
 ) -> dict[str, object]:
     data = {}
     if path is not None:
         try:
-            loaded = yaml.load(
-                path.read_text(encoding="utf-8"), Loader=_ManifestLoader
-            )  # nosec B506
-            _check_yaml_cycles(loaded, set(), set())
-        except (
-            OSError,
-            ValueError,
-            yaml.YAMLError,
-            RecursionError,
-            OverflowError,
-        ) as error:
+            text = path.read_text(encoding="utf-8")
+        except OSError as error:
             raise ScafAnswerError(
-                f"Cannot read answers file '{path}': {error}"
-            ) from error
+                f"Cannot read answers file {str(path)!r}: {error.strerror or 'I/O error'}"
+            ) from None
+        except UnicodeError:
+            raise ScafAnswerError(
+                f"Answers file {str(path)!r} must be UTF-8."
+            ) from None
+        except ValueError:
+            raise ScafAnswerError(f"Invalid answers-file path {str(path)!r}.") from None
+        try:
+            loaded = yaml.load(text, Loader=_ManifestLoader)  # nosec B506
+            _check_yaml_cycles(loaded, set(), set())
+        except MarkedYAMLError as error:
+            raise ScafAnswerError(_answers_yaml_diagnostic(path, error)) from None
+        except (ValueError, yaml.YAMLError, RecursionError, OverflowError):
+            raise ScafAnswerError(
+                f"Answers file {str(path)!r} contains invalid YAML."
+            ) from None
         if loaded is not None:
             if not isinstance(loaded, dict) or not all(
                 isinstance(key, str) for key in loaded

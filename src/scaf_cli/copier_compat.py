@@ -21,7 +21,7 @@ from copier.errors import (
 from copier.template import load_template_config
 from copier.types import MISSING
 from copier.user_data import AnswersMap, Question
-from jinja2 import Environment, StrictUndefined, TemplateError
+from jinja2 import Environment, StrictUndefined, TemplateAssertionError, TemplateError
 from plumbum import ProcessExecutionError, local
 from prompt_toolkit.validation import ValidationError
 from questionary import unsafe_prompt
@@ -276,6 +276,18 @@ class DeferredTask:
     extra_env: Mapping[str, str]
 
 
+class _AnswerQuestion(Question):
+    def validate_answer(self, answer: object) -> bool:
+        try:
+            return super().validate_answer(answer)
+        except ValidationError as error:
+            # Copier 8.1 chains exceptions from rendering the validator, but
+            # raises an unchained ValidationError for its authored message.
+            if error.__cause__ is not None:
+                return False
+            raise
+
+
 class Copier81Compatibility:
     _clone_workspace: Path | None = None
 
@@ -486,8 +498,9 @@ class Copier81Compatibility:
         environment = worker.jinja_env
         for name, details in questions.items():
             label = f"{self._owner} answer {name!r}"
+            expected = ""
             try:
-                question = Question(
+                question = _AnswerQuestion(
                     answers=answers, jinja_env=environment, var_name=name, **details
                 )
                 secret_default = name in secret_defaults
@@ -497,13 +510,14 @@ class Copier81Compatibility:
                     answers.hide(name)
                     if question.default is MISSING:
                         continue
+                type_name = question.get_type_name()
+                expected = f" (expected {type_name})"
                 if name in answers.init:
                     supplied = answers.init[name]
                     validation_input = supplied
                     if resolved:
                         # Copier treats strings and YAML bytes as serialized
                         # input. Re-encode for validation, not for rendering.
-                        type_name = question.get_type_name()
                         if type_name == "json" and isinstance(supplied, str):
                             validation_input = json.dumps(supplied)
                         elif type_name == "yaml" and isinstance(supplied, (str, bytes)):
@@ -513,7 +527,7 @@ class Copier81Compatibility:
                         answer = question.parse_answer(supplied)
                     # Copier's validator parses its input itself (e.g. JSON text).
                     if not question.validate_answer(validation_input):
-                        raise ScafAnswerError(f"{label} is invalid")
+                        raise ScafAnswerError(f"{label} is invalid{expected}")
                 elif worker.defaults or secret_default:
                     answer = question.get_default()
                     if answer is MISSING:
@@ -523,14 +537,21 @@ class Copier81Compatibility:
                         [question.get_questionary_structure()],
                         answers={name: question.get_default()},
                     )[name]
+            except ValidationError as error:
+                raise ScafAnswerError(
+                    f"{label} is invalid{expected}: {error.message}"
+                ) from None
+            except TemplateAssertionError as error:
+                # Jinja compile-time diagnostics describe the template itself.
+                raise ScafAnswerError(f"{label}: {error}") from None
             except (
                 ValueError,
-                InvalidTypeError,
-                ValidationError,
+                TypeError,
+                OverflowError,
                 TemplateError,
                 yaml.YAMLError,
-            ) as error:
-                raise ScafAnswerError(f"{label}: {error}") from error
+            ):
+                raise ScafAnswerError(f"{label} is invalid{expected}") from None
             answers.user[name] = answer
         worker.answers = answers
         return {

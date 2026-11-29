@@ -7,6 +7,7 @@ from support.copier_templates import create_copier_template
 from support.git_repositories import commit_files, create_tag, git
 
 from scaf_cli.cli import main
+from scaf_cli.preview import PreviewOptions, preview_parent
 
 pytestmark = pytest.mark.filterwarnings(
     "ignore:GitWildMatchPattern .* is deprecated:DeprecationWarning:pathspec"
@@ -33,9 +34,20 @@ def make_parent(root, manifest, config, files):
 def test_preview_reports_rendered_graph_with_conflicts_without_persisting(
     tmp_path, scratch, monkeypatch, capsys
 ):
+    marker = tmp_path / "child-task-ran"
     zeta = create_copier_template(
         tmp_path / "zeta",
-        {"label": {"type": "str"}, "_jinja_extensions": ["jinja2.ext.do"]},
+        {
+            "label": {"type": "str"},
+            "_jinja_extensions": ["jinja2.ext.do"],
+            "_tasks": [
+                [
+                    sys.executable,
+                    "-c",
+                    f"from pathlib import Path; Path({str(marker)!r}).touch()",
+                ]
+            ],
+        },
         {
             "README.md.jinja": "{% set v = [] %}{% do v.append(label) %}{{ v[0] }}",
             "z-last.txt": "child",
@@ -154,7 +166,20 @@ def test_preview_reports_rendered_graph_with_conflicts_without_persisting(
     assert "All final paths have exactly one owner." not in text
     assert "keep-this-private" not in text and "from-file" not in text
     assert str(scratch) not in text
+    assert not marker.exists()
     assert set(tmp_path.iterdir()) == before
+
+    report = preview_parent(
+        PreviewOptions("./parent", "v1.0.0", tmp_path / "answers.yml", True), tmp_path
+    )
+    assert [
+        (rule.path, rule.strategy, rule.sources) for rule in report.compose_rules
+    ] == [
+        ("README.md", "render", ("parent",)),
+        ("join.txt", "concat", ("zeta", "alpha")),
+        ("a-first.txt", "prefer", ("zeta",)),
+    ]
+    assert not marker.exists()
     assert not list(scratch.iterdir())
 
 
@@ -221,3 +246,56 @@ def test_preview_requires_compose_without_loading_a_single_template(
     assert output.out == ""
     assert output.err.startswith("ScafValidationError: ") and "scaf.yaml" in output.err
     assert not list(scratch.iterdir())
+
+
+@pytest.mark.parametrize("command", ["preview", "create"])
+@pytest.mark.parametrize(
+    ("payload", "question", "diagnostic"),
+    [
+        (
+            "token: @PRIVATE_SENTINEL\n",
+            {"type": "int"},
+            "answers.yml:1:8: found character",
+        ),
+        (
+            "token: !PRIVATE_SENTINEL ignored\n",
+            {"type": "int"},
+            "answers.yml:1:8: could not determine a constructor for the tag",
+        ),
+        (
+            "token: PRIVATE_SENTINEL\n",
+            {"type": "int"},
+            "Parent answer 'token' is invalid (expected int)",
+        ),
+        (
+            "token: PRIVATE_SENTINEL\n",
+            {"type": "str", "validator": "{{ dict()[token]() }}"},
+            "Parent answer 'token' is invalid (expected str)",
+        ),
+        (
+            "token: PRIVATE_SENTINEL\n",
+            {"type": "str", "validator": "This token is blocked"},
+            "This token is blocked",
+        ),
+    ],
+)
+def test_answer_errors_do_not_print_input(
+    tmp_path, scratch, capsys, command, payload, question, diagnostic
+):
+    parent = make_parent(
+        tmp_path / "parent", {}, {"token": {**question, "secret": True}}, {}
+    )
+    answers = tmp_path / "answers.yml"
+    answers.write_text(payload)
+    destination = tmp_path / "destination"
+    args = [command, str(parent)]
+    if command == "create":
+        args.append(str(destination))
+
+    assert main([*args, "--defaults", "--answers-file", str(answers)]) == 2
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert captured.err.startswith("ScafAnswerError: ")
+    assert "PRIVATE_SENTINEL" not in captured.err
+    assert diagnostic in captured.err
+    assert not destination.exists()
