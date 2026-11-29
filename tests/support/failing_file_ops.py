@@ -2,14 +2,19 @@
 
 
 class FailingFileOps:
-    def __init__(self, real, *faults, after=None):
+    def __init__(self, real, *faults, after=None, skip_physical_fsync=False):
         self.real = real
         self.faults = list(faults)
         self.calls = []
         self.after = after
+        self.skip_physical_fsync = skip_physical_fsync
 
     def __getattr__(self, action):
         operation = getattr(self.real, action)
+        if action == "fsync" and self.skip_physical_fsync:
+
+            def operation(*args, **kwargs):
+                return None
 
         def run(*args, path, **kwargs):
             path = str(path)

@@ -1,5 +1,7 @@
 """Compare stored answer values without Python's cross-type equality."""
 
+from math import isnan
+
 _SCALARS = (type(None), bool, int, float, str)
 
 
@@ -7,6 +9,8 @@ def exact_values_equal(left: object, right: object) -> bool:
     kind = type(left)
     if kind is not type(right):
         return False
+    if kind is float and isnan(left) and isnan(right):
+        return True
     if kind in _SCALARS:
         return left == right
     if kind in (list, tuple):

@@ -1,4 +1,6 @@
 import json
+import math
+import os
 import stat
 from dataclasses import replace
 
@@ -489,6 +491,20 @@ def test_prepare_checks_managed_state_field_types(tmp_path, project):
     assert journals(tmp_path) == []
 
 
+def test_update_accepts_an_unchanged_stored_nan(tmp_path):
+    previous = replace(state("old"), answers={"parent": {"value": float("nan")}})
+    write_project_state(tmp_path, previous)
+    result = replace(state("new"), answers=previous.answers)
+    with project_lock(tmp_path):
+        commit_transaction(
+            prepare_transaction(tmp_path, ReconciliationPlan((), result), previous)
+        )
+    current = load_project_state(tmp_path)
+    assert current.manifest == result.manifest
+    assert math.isnan(current.answers["parent"]["value"])
+    assert journals(tmp_path) == []
+
+
 def test_prepare_does_not_treat_answer_files_without_core_state_as_absent(
     tmp_path, project
 ):
@@ -502,18 +518,19 @@ def test_prepare_does_not_treat_answer_files_without_core_state_as_absent(
     assert journals(tmp_path) == []
 
 
-def test_dependency_rename_replaces_old_answer_file(tmp_path):
-    def with_child(base, child):
-        return replace(
-            base,
-            manifest={
-                **base.manifest,
-                "dependencies": [{"name": child, "repo": "repo"}],
-            },
-            lock={**base.lock, "children": {child: base.lock["parent"]}},
-            answers={**base.answers, child: {"retained": child}},
-        )
+def with_child(base, child):
+    return replace(
+        base,
+        manifest={
+            **base.manifest,
+            "dependencies": [{"name": child, "repo": "repo"}],
+        },
+        lock={**base.lock, "children": {child: base.lock["parent"]}},
+        answers={**base.answers, child: {"retained": child}},
+    )
 
+
+def test_dependency_rename_replaces_old_answer_file(tmp_path):
     previous = with_child(state("old"), "zchild")
     result = with_child(state("new"), "Zchild")
     write_project_state(tmp_path, previous)
@@ -527,6 +544,114 @@ def test_dependency_rename_replaces_old_answer_file(tmp_path):
         "parent.yml",
         "unmanaged.txt",
     ]
+
+
+def model_case_insensitive_answers(monkeypatch, answers):
+    """Resolve a variant spelling for lstat and replace while listing real names."""
+    identity = answers.stat()
+    real_lstat = os.lstat
+    real_replace = transaction_fs.file_ops.replace
+
+    def resolve(name, fd):
+        if fd is not None and os.path.samestat(os.fstat(fd), identity):
+            names = os.listdir(fd)
+            if name not in names:
+                return next(
+                    (
+                        actual
+                        for actual in names
+                        if actual.casefold() == name.casefold()
+                    ),
+                    name,
+                )
+        return name
+
+    def lstat(name, *, dir_fd=None):
+        return real_lstat(resolve(name, dir_fd), dir_fd=dir_fd)
+
+    def replace_file(source, destination, *, dir_fd, path):
+        real_replace(source, resolve(destination, dir_fd), dir_fd=dir_fd, path=path)
+
+    monkeypatch.setattr(os, "lstat", lstat)
+    monkeypatch.setattr(transaction_fs.file_ops, "replace", replace_file)
+
+
+@pytest.mark.parametrize("timing", ["before recovery", "during scratch fsync"])
+def test_recovery_preserves_unrecognized_case_variant_answer(
+    tmp_path, monkeypatch, timing
+):
+    previous = with_child(state("old"), "child")
+    result = with_child(state("new"), "Child")
+    write_project_state(tmp_path, previous)
+    answers = tmp_path / ".scaf/answers"
+    original = (answers / "child.yml").read_bytes()
+    with project_lock(tmp_path):
+        transaction = prepare_transaction(
+            tmp_path, ReconciliationPlan((), result), previous
+        )
+    (answers / "child.yml").unlink()
+
+    def add_alias():
+        put(answers, "CHILD.yml", b"retained: local\n", 0o640)
+
+    if timing == "before recovery":
+        add_alias()
+    model_case_insensitive_answers(monkeypatch, answers)
+    if timing == "during scratch fsync":
+        monkeypatch.setattr(
+            transaction_fs,
+            "file_ops",
+            FailingFileOps(
+                transaction_fs.file_ops,
+                after=("fsync", "/answers/child.yml", add_alias),
+            ),
+        )
+    with (
+        project_lock(tmp_path),
+        pytest.raises(ScafTransactionError, match=r"CHILD\.yml"),
+    ):
+        recover_transactions(tmp_path)
+    target = answers / "CHILD.yml"
+    assert target.read_bytes() == b"retained: local\n"
+    assert stat.S_IMODE(target.stat().st_mode) == 0o640
+    assert transaction.journal_root.is_dir()
+    # Once the conflicting entry is removed, recovery can complete, including
+    # scratch cleanup when the alias appeared during the attempted restore.
+    target.unlink()
+    with project_lock(tmp_path):
+        recover_transactions(tmp_path)
+    assert (answers / "child.yml").read_bytes() == original
+    assert sorted(path.name for path in answers.iterdir()) == [
+        "child.yml",
+        "parent.yml",
+    ]
+    assert journals(tmp_path) == []
+
+
+@pytest.mark.parametrize("applied", [False, True])
+def test_recovery_accepts_the_journaled_case_variant_answer(
+    tmp_path, monkeypatch, applied
+):
+    previous = with_child(state("old"), "child")
+    result = with_child(state("new"), "Child")
+    write_project_state(tmp_path, previous)
+    answers = tmp_path / ".scaf/answers"
+    original = snapshot(tmp_path)
+    with project_lock(tmp_path):
+        transaction = prepare_transaction(
+            tmp_path, ReconciliationPlan((), result), previous
+        )
+    if applied:
+        (answers / "child.yml").unlink()
+        data = (
+            transaction.journal_root / "result-state/answers/Child.yml"
+        ).read_bytes()
+        put(answers, "Child.yml", data, 0o600)
+    model_case_insensitive_answers(monkeypatch, answers)
+    with project_lock(tmp_path):
+        recover_transactions(tmp_path)
+    assert snapshot(tmp_path) == original
+    assert journals(tmp_path) == []
 
 
 def test_retargeted_transactions_directory_cannot_be_committed(

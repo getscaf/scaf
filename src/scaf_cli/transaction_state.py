@@ -152,7 +152,9 @@ class StateChanges:
                     previous = self.previous.files.get(name)
                     candidate = self.result.files.get(name)
                     if candidate is None:
-                        parent.delete_file(basename, previous, progress=progress)
+                        parent.delete_file(
+                            basename, previous, progress=progress, exact_name=True
+                        )
                     else:
                         parent.expect_file(basename, previous)
                         parent.write(
@@ -175,11 +177,16 @@ class StateChanges:
                     )
 
     def restore(self, metadata: Directory, progress: Progress | None) -> None:
+        prior_spellings = {name.casefold(): name for name in self.previous.files}
         for name, scratch in self._paths(self.previous):
             with describe("restore project state", metadata.path / name):
                 with metadata.parent(name) as (parent, basename):
                     if parent is None:
                         raise ScafValidationError("Stored state ancestor is missing.")
+                    # Candidate-only spellings are removed before restoring
+                    # prior files. An already-restored prior spelling is not
+                    # a conflict, but is never an alias for the unlink.
+                    prior = prior_spellings.get(name.casefold())
                     restore_file(
                         parent,
                         basename,
@@ -188,4 +195,5 @@ class StateChanges:
                         scratch,
                         progress,
                         exact_name=True,
+                        alternate=prior.rsplit("/", 1)[-1] if prior else None,
                     )

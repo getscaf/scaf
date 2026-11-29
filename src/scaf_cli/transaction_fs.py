@@ -200,11 +200,18 @@ class Directory:
         return None if entry is None else read_file_at(self.fd, name, entry)
 
     def expect_file(
-        self, name: str, expected: FileSnapshot | None, *, exact_name: bool = False
+        self,
+        name: str,
+        expected: FileSnapshot | None,
+        *,
+        exact_name: bool = False,
+        check_case: bool = False,
     ) -> None:
         self.verify_binding()
         if self.snapshot(name, exact_name=exact_name) != expected:
             raise ScafValidationError(f"Target {str(self.path / name)!r} changed.")
+        if check_case:
+            _require_no_case_alias(self.fd, name)
         self.verify_binding()
 
     def require_file(self, name: str) -> FileSnapshot:
@@ -281,7 +288,7 @@ class Directory:
                 os.close(fd)
         if scratch is not None:
             with describe("replace file", path):
-                self.expect_file(name, before, exact_name=exact_name)
+                self.expect_file(name, before, exact_name=exact_name, check_case=True)
                 file_ops.replace(scratch, name, dir_fd=self.fd, path=path)
                 if progress is not None:
                     progress.scratch.remove(self.path / scratch)
@@ -373,12 +380,14 @@ def restore_file(
     progress: Progress | None,
     *,
     exact_name: bool = False,
+    alternate: str | None = None,
 ) -> None:
     """Undo only a recognizable after-state; do not rewrite the before-state."""
     with describe("restore file", directory.path / name):
         directory.verify_binding()
         if progress is not None:
             progress.require_parent(directory, name)
+        _require_no_case_alias(directory.fd, name, alternate=alternate)
         remove_scratch(directory, scratch, progress)
         current = directory.snapshot(name, exact_name=exact_name)
         if current == before:

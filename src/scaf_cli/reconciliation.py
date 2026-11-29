@@ -103,13 +103,15 @@ def read_file_at(parent_fd: int, name: str, entry: os.stat_result) -> FileSnapsh
     return snapshot
 
 
-def _require_no_case_alias(parent_fd: int, name: str) -> None:
+def _require_no_case_alias(
+    parent_fd: int, name: str, *, alternate: str | None = None
+) -> None:
     folded = name.casefold()
     alias = min(
         (
             entry
             for entry in os.listdir(parent_fd)
-            if entry != name and entry.casefold() == folded
+            if entry not in (name, alternate) and entry.casefold() == folded
         ),
         default=None,
     )
