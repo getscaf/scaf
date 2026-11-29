@@ -1,0 +1,99 @@
+from collections.abc import Iterator, Mapping
+from contextlib import contextmanager
+from dataclasses import dataclass
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+from copier import Worker
+from jinja2 import Environment
+
+from .copier_compat import Copier81Compatibility
+from .sources import ResolvedSource
+
+
+@dataclass(frozen=True)
+class CollectedQuestions:
+    answers: Mapping[str, object]
+    secret_questions: frozenset[str]
+
+
+@dataclass(frozen=True)
+class ParentQuestions(CollectedQuestions):
+    environment: Environment
+
+
+@contextmanager
+def _question_worker(
+    adapter: Copier81Compatibility,
+    source: ResolvedSource,
+    supplied: Mapping[str, object],
+    defaults: bool,
+    quiet: bool,
+) -> Iterator[Worker]:
+    # No ambient .copier-answers.yml or project files should affect questions.
+    with (
+        TemporaryDirectory() as scratch,
+        adapter.translate_errors(),
+        Worker(
+            src_path=str(source.root),
+            vcs_ref=source.commit,
+            dst_path=Path(scratch),
+            data=dict(supplied),
+            defaults=defaults,
+            quiet=quiet,
+            unsafe=True,
+        ) as worker,
+    ):
+        yield worker
+
+
+@contextmanager
+def parent_questions(
+    source: ResolvedSource,
+    supplied: Mapping[str, object],
+    defaults: bool,
+    interactive: bool,
+    ignore_removed: bool,
+) -> Iterator[ParentQuestions]:
+    adapter = Copier81Compatibility(ignore_removed=ignore_removed)
+    with _question_worker(
+        adapter, source, supplied, defaults or not interactive, not interactive
+    ) as worker:
+        yield ParentQuestions(
+            adapter.collect_answers(worker),
+            adapter.secret_questions(worker),
+            adapter.answer_environment(worker),
+        )
+
+
+def collect_parent_answers(
+    source: ResolvedSource,
+    supplied: Mapping[str, object],
+    defaults: bool,
+    interactive: bool,
+    ignore_removed: bool,
+) -> Mapping[str, object]:
+    with parent_questions(
+        source, supplied, defaults, interactive, ignore_removed
+    ) as questions:
+        return questions.answers
+
+
+@contextmanager
+def child_questions(
+    child_name: str, source: ResolvedSource, supplied: Mapping[str, object]
+) -> Iterator[CollectedQuestions]:
+    adapter = Copier81Compatibility(child_name=child_name)
+    with _question_worker(
+        adapter, source, supplied, defaults=True, quiet=True
+    ) as worker:
+        yield CollectedQuestions(
+            adapter.collect_answers(worker), adapter.secret_questions(worker)
+        )
+
+
+def resolve_child_answers(
+    child_name: str, source: ResolvedSource, supplied: Mapping[str, object]
+) -> Mapping[str, object]:
+    with child_questions(child_name, source, supplied) as questions:
+        return questions.answers
