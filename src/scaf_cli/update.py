@@ -105,6 +105,7 @@ def update_project(project_root: Path, vcs_ref: str | None) -> None:
                     defaults=True,
                     interactive=False,
                     ignore_removed=True,
+                    stored=True,
                 ),
                 folder_name=project_root.name,
             )

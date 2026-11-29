@@ -280,19 +280,39 @@ class _AuthoredAnswerMessage(ValidationError):
     """A message emitted by rendering an actual template validator."""
 
 
+_SCALAR_ANSWER_TYPES = {"bool": bool, "float": float, "int": int, "str": str}
+_JSON_SCALAR_TYPES = (*_SCALAR_ANSWER_TYPES.values(), type(None))
+
+
+def _is_json_value(value: object) -> bool:
+    if type(value) in _JSON_SCALAR_TYPES:
+        return True
+    if isinstance(value, list):
+        return all(_is_json_value(item) for item in value)
+    if isinstance(value, dict):
+        return all(
+            isinstance(key, str) and _is_json_value(item) for key, item in value.items()
+        )
+    return False
+
+
 class _AnswerQuestion(Question):
     # Mirror Copier 8.1's choice matching, but keep the selected choice's
     # validator output separate from failures while rendering/casting choices.
     def parse_answer(self, answer: object) -> object:
         parsed = self.cast_answer(answer)
+        self._require_choice(parsed)
+        return parsed
+
+    def _require_choice(self, parsed: object) -> None:
         choices = self._formatted_choices
         if not choices:
-            return parsed
+            return
         for choice in choices:
             if parsed == self.cast_answer(choice.value):
                 if choice.disabled:
                     raise _AuthoredAnswerMessage(message=choice.disabled)
-                return parsed
+                return
         raise ValueError("Invalid choice")
 
     def validate_answer(self, answer: object) -> bool:
@@ -302,6 +322,20 @@ class _AnswerQuestion(Question):
             raise
         except Exception:
             return False
+        return self._validate_parsed_answer(parsed)
+
+    def validate_stored_answer(self, value: object, expected: str) -> bool:
+        """Validate a decoded state value without passing it through a raw-input cast."""
+        scalar = _SCALAR_ANSWER_TYPES.get(expected)
+        if scalar is not None and type(value) is not scalar:
+            return False
+        if expected == "json" and not _is_json_value(value):
+            return False
+        # Every decoded state value is already a YAML value.
+        self._require_choice(value)
+        return self._validate_parsed_answer(value)
+
+    def _validate_parsed_answer(self, parsed: object) -> bool:
         try:
             message = self.render_value(self.validator, {self.var_name: parsed})
             has_message = bool(message.strip())
@@ -475,7 +509,12 @@ class Copier81Compatibility:
         self._validate_answer_keys(worker.data, questions)
 
     def collect_answers(
-        self, worker: Worker, *, resolved: bool = False, parent_render: bool = False
+        self,
+        worker: Worker,
+        *,
+        resolved: bool = False,
+        parent_render: bool = False,
+        stored: bool = False,
     ) -> Mapping[str, object]:
         """Validate answers; on render replay, keep non-question context data."""
         self.require_supported_version()
@@ -529,12 +568,12 @@ class Copier81Compatibility:
                 question = _AnswerQuestion(
                     answers=answers, jinja_env=environment, var_name=name, **details
                 )
-                if secret_default and question.default is MISSING:
-                    missing_default = True
-                elif not question.get_when():
+                if not question.get_when():
                     answers.hide(name)
                     if question.default is MISSING:
                         continue
+                elif secret_default and question.default is MISSING:
+                    missing_default = True
             except Exception:
                 raise ScafAnswerError(
                     f"{label}: invalid answer (expected {expected})"
@@ -545,7 +584,11 @@ class Copier81Compatibility:
             try:
                 # Copier verifies this is a supported type before returning it.
                 expected = question.get_type_name()
-                if name in answers.init:
+                if stored and name in answers.init:
+                    answer = answers.init[name]
+                    if not question.validate_stored_answer(answer, expected):
+                        raise ValueError("Invalid answer")
+                elif name in answers.init:
                     supplied = answers.init[name]
                     validation_input = supplied
                     if resolved:

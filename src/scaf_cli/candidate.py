@@ -35,6 +35,7 @@ class AnswerInputs:
     defaults: bool
     interactive: bool
     ignore_removed: bool
+    stored: bool = False
 
 
 @dataclass(frozen=True)
@@ -270,6 +271,7 @@ def resolve_composition(
         inputs.defaults,
         inputs.interactive,
         inputs.ignore_removed,
+        stored=inputs.stored,
     ) as questions:
         stored = {
             "parent": storable_answers(questions.answers, questions.secret_questions)

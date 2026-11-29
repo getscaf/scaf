@@ -21,7 +21,7 @@ from .manifest import (
 )
 from .ownership import Owner
 from .paths import normalize_relative_path
-from .sources import VALID_REQUEST_KINDS, ResolvedSource
+from .sources import VALID_REQUEST_KINDS, ResolvedSource, release_tag_version
 from .version import __version__
 
 _SCHEMA_VERSION = 1
@@ -256,7 +256,12 @@ def _validate_source(data: object, label: str, *, locked: bool = False) -> None:
             or (kind == "omitted") != (requested is None)
         ):
             raise ScafValidationError(f"Invalid selector_kind in {label}")
-        if not nonempty(data.get("selected_ref")):
+        selected = data.get("selected_ref")
+        if not nonempty(selected) or (
+            kind == "omitted"
+            and selected != "HEAD"
+            and release_tag_version(selected) is None
+        ):
             raise ScafValidationError(f"Invalid selected_ref in {label}")
         commit = data.get("commit")
         if not isinstance(commit, str) or not re.fullmatch(

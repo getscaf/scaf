@@ -68,13 +68,15 @@ def parent_questions(
     defaults: bool,
     interactive: bool,
     ignore_removed: bool,
+    *,
+    stored: bool = False,
 ) -> Iterator[ParentQuestions]:
     adapter = Copier81Compatibility(ignore_removed=ignore_removed)
     with _question_worker(
         adapter, source, supplied, defaults or not interactive, not interactive
     ) as worker:
         yield ParentQuestions(
-            adapter.collect_answers(worker),
+            adapter.collect_answers(worker, stored=stored),
             adapter.secret_questions(worker),
             adapter.answer_environment(worker),
         )

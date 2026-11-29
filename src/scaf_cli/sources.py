@@ -51,15 +51,20 @@ def normalize_copier_git_locator(locator: str) -> str:
     return locator
 
 
+def release_tag_version(name: str) -> Version | None:
+    try:
+        parsed = Version(name)
+    except InvalidVersion:
+        return None
+    return None if parsed.is_prerelease else parsed
+
+
 def highest_release_tag(tags: Mapping[str, str]) -> str | None:
-    releases: list[tuple[str, Version]] = []
-    for name in sorted(tags):
-        try:
-            parsed = Version(name)
-        except InvalidVersion:
-            continue
-        if not parsed.is_prerelease:
-            releases.append((name, parsed))
+    releases = [
+        (name, parsed)
+        for name in sorted(tags)
+        if (parsed := release_tag_version(name)) is not None
+    ]
     ranked = sorted(releases, key=lambda item: item[1], reverse=True)
     return ranked[0][0] if ranked else None
 

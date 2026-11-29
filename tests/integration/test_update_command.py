@@ -436,6 +436,103 @@ def test_update_reuses_parent_answers_and_defaults_without_prompting(
     }
 
 
+@pytest.mark.parametrize(
+    ("kind", "raw", "decoded"),
+    [
+        ("str", "true", "true"),
+        ("str", '{"looks": "like JSON"}', '{"looks": "like JSON"}'),
+        ("yaml", "'true'", "true"),
+        ("json", '"a JSON string"', "a JSON string"),
+        ("json", '{"list": [1, true]}', {"list": [1, True]}),
+        ("yaml", "[one, {two: 2}]", ["one", {"two": 2}]),
+    ],
+)
+def test_stored_answers_round_trip_without_reparsing(
+    tmp_path, monkeypatch, kind, raw, decoded
+):
+    parent = make_parent(
+        tmp_path / "parent",
+        config={"value": {"type": kind}},
+        files={"answer.jinja": "{{ value | tojson }}"},
+    )
+    answers = tmp_path / "answers.yml"
+    answers.write_text(yaml.safe_dump({"value": raw}))
+    project = create_project(parent, monkeypatch, "--answers-file", str(answers))
+    assert load_project_state(project).answers["parent"] == {"value": decoded}
+    previous_render = (project / "answer").read_text()
+    commit_files(
+        parent,
+        {"template/answer.jinja": "new: {{ value | tojson }}"},
+        "Change the render",
+    )
+
+    assert main(["update"]) == 0
+    assert load_project_state(project).answers["parent"] == {"value": decoded}
+    assert (project / "answer").read_text() == "new: " + previous_render
+
+
+@pytest.mark.parametrize(
+    ("kind", "candidate"),
+    [
+        ("str", {"type": "bool"}),
+        ("int", {"type": "str"}),
+        ("yaml", {"type": "yaml", "choices": ["true"]}),
+        (
+            "yaml",
+            {"type": "yaml", "validator": "{{ 'Reject strings' if value is string }}"},
+        ),
+    ],
+    ids=["str-to-bool", "int-to-str", "choices", "validator"],
+)
+def test_update_revalidates_stored_values_without_coercion(
+    tmp_path, monkeypatch, capsys, kind, candidate
+):
+    parent = make_parent(tmp_path / "parent", config={"value": {"type": kind}})
+    answers = tmp_path / "answers.yml"
+    raw = {"str": "true", "int": "1", "yaml": "'true'"}[kind]
+    answers.write_text(yaml.safe_dump({"value": raw}))
+    project = create_project(parent, monkeypatch, "--answers-file", str(answers))
+    commit_files(
+        parent,
+        {
+            "copier.yaml": yaml.safe_dump(
+                {"_subdirectory": "template", "value": candidate}
+            )
+        },
+        "Tighten validation",
+    )
+    before = snapshot(project)
+
+    assert main(["update"]) == 2
+    assert (
+        "ScafAnswerError: Parent answer 'value': invalid answer"
+        in capsys.readouterr().err
+    )
+    assert snapshot(project) == before
+
+
+def test_update_ignores_new_inactive_secret_without_default(tmp_path, monkeypatch):
+    parent = make_parent(tmp_path / "parent", files={"file": "before"})
+    project = create_project(parent, monkeypatch)
+    commit_files(
+        parent,
+        {
+            "copier.yaml": yaml.safe_dump(
+                {
+                    "_subdirectory": "template",
+                    "token": {"type": "str", "secret": True, "when": False},
+                }
+            ),
+            "template/file": "after",
+        },
+        "Add an inactive secret",
+    )
+
+    assert main(["update"]) == 0
+    assert (project / "file").read_text() == "after"
+    assert load_project_state(project).answers["parent"] == {}
+
+
 @pytest.mark.parametrize("secret", [False, True], ids=["ordinary", "secret"])
 def test_update_fails_for_required_question_without_a_value(
     tmp_path, monkeypatch, capsys, secret
@@ -498,6 +595,35 @@ def test_invalid_state_errors_are_redacted_and_precede_resolution(
     assert diagnostic in error and "PRIVATE_INPUT" not in error
     assert snapshot(project) == before
     assert not (project / ".scaf/transactions").exists()
+
+
+@pytest.mark.parametrize("source", ["parent", "child"])
+@pytest.mark.parametrize("invalid_tag", ["PRIVATE_NOT_A_RELEASE", "v3.0.0rc1"])
+def test_invalid_omitted_lock_tag_is_rejected_before_resolution(
+    tmp_path, monkeypatch, capsys, source, invalid_tag
+):
+    child = create_copier_template(tmp_path / "child", {}, {"child.txt": "child"})
+    parent = make_parent(
+        tmp_path / "parent",
+        manifest={"dependencies": [{"name": "tool", "repo": "../child"}]},
+    )
+    repo = parent if source == "parent" else child
+    create_tag(repo, invalid_tag, git(repo, "rev-parse", "HEAD"))
+    project = create_project(parent, monkeypatch)
+    lock_path = project / ".scaf/lock.yml"
+    lock = yaml.safe_load(lock_path.read_text())
+    record = lock["parent"] if source == "parent" else lock["children"]["tool"]
+    assert record["selected_ref"] == "HEAD"
+    record["selected_ref"] = invalid_tag
+    lock_path.write_text(yaml.safe_dump(lock))
+    before = snapshot(project)
+    monkeypatch.setattr(GitClient, "clone", fail_if_called)
+
+    assert main(["update"]) == 2
+    error = capsys.readouterr().err
+    assert error.startswith("ScafValidationError:") and str(lock_path) in error
+    assert invalid_tag not in error
+    assert snapshot(project) == before
 
 
 @pytest.mark.parametrize("source", ["parent", "child"])
