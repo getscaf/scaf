@@ -172,6 +172,21 @@ def test_render_preserves_resolved_json_string(copier_template):
     assert render(child, answers).files["value"].text == '"1"'
 
 
+def test_render_preserves_resolved_yaml_bytes(copier_template):
+    child = copier_template(
+        {
+            "setting": {
+                "type": "yaml",
+                "validator": "{% if setting is number %}expected bytes{% endif %}",
+            }
+        },
+        {"value.jinja": "{{ setting }}"},
+    )
+    answers = resolve_child_answers("child", child, {"setting": "!!binary MTIz"})
+    assert answers == {"setting": b"123"}
+    assert render(child, answers).files["value"].text == "b'123'"
+
+
 def test_render_preserves_child_validation_error(copier_template):
     child = copier_template(
         {
@@ -284,6 +299,33 @@ def test_source_link_policy(tmp_path, isolate_git_config, monkeypatch, kind):
                 render(child)
 
 
+@pytest.mark.parametrize("phase", ["include", "render-load", "question-load"])
+def test_validates_whole_checkout_before_loading_template(
+    tmp_path, isolate_git_config, phase
+):
+    config = {"_subdirectory": "template"}
+    if phase != "include":
+        config["_jinja_extensions"] = ["unavailable_preflight_extension.Extension"]
+    repo = create_copier_template(
+        tmp_path / "source",
+        config,
+        {"template/output.jinja": "{% include 'outside-link' %}"},
+    )
+    outside = tmp_path / "outside"
+    outside.write_text("not part of the checkout")
+    (repo / "outside-link").symlink_to(outside)
+    git(repo, "add", "outside-link")
+    git(repo, "commit", "-m", "Add root-level include symlink")
+
+    with ResolutionWorkspace(tmp_path / "checkout") as workspace:
+        child = workspace.resolve(str(repo), None, tmp_path)
+        with pytest.raises(ScafValidationError, match="child.*outside-link"):
+            if phase == "question-load":
+                resolve_child_answers("child", child, {})
+            else:
+                render(child)
+
+
 def test_templated_output_path_cannot_escape_render_root(copier_template):
     child = copier_template(
         {"label": "default"}, {"{{ label }}.jinja": "not outside scratch"}
@@ -313,20 +355,38 @@ def test_task_free_worker_preserves_extra_context_data(copier_template, tmp_path
 
 
 @pytest.mark.parametrize("second", ["different", "same"])
-def test_converging_paths_do_not_prompt(copier_template, monkeypatch, second):
-    child = copier_template(
+def test_converging_paths_do_not_prompt(
+    tmp_path, isolate_git_config, monkeypatch, second
+):
+    first_name = "{{ name }}.jinja"
+    repo = create_copier_template(
+        tmp_path / "source",
         {"name": "filename"},
-        {"{{ name }}.jinja": "same", "{{ name | lower }}.jinja": second},
+        {first_name: "same", "{{ name | lower }}.jinja": second},
     )
+    (repo / first_name).chmod(0o755)
+    git(repo, "update-index", "--chmod=+x", first_name)
+    git(repo, "commit", "-m", "Make first entry executable")
+
+    # Copier uses filesystem iteration order; force the executable entry first.
+    iterdir = Path.iterdir
+
+    def first_entry_first(path):
+        return iter(sorted(iterdir(path), key=lambda entry: entry.name != first_name))
+
+    monkeypatch.setattr(Path, "iterdir", first_entry_first)
 
     def forbid_prompt(*args, **kwargs):
         pytest.fail("converging child output paths must not prompt")
 
     monkeypatch.setattr("copier.main.ask", forbid_prompt)
-    if second == "different":
-        with pytest.raises(ScafValidationError, match="child.*filename"):
-            render(child, {"name": "filename"})
-    else:
-        files = render(child, {"name": "filename"}).files
-        assert list(files) == ["filename"]
-        assert files["filename"].text == "same"
+    with ResolutionWorkspace(tmp_path / "checkout") as workspace:
+        child = workspace.resolve(str(repo), None, tmp_path)
+        if second == "different":
+            with pytest.raises(ScafValidationError, match="child.*filename"):
+                render(child, {"name": "filename"})
+        else:
+            files = render(child, {"name": "filename"}).files
+            assert list(files) == ["filename"]
+            assert files["filename"].text == "same"
+            assert files["filename"].mode == 0o755

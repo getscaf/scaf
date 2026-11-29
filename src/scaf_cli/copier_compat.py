@@ -19,19 +19,12 @@ from .errors import ScafAnswerError, ScafError, ScafTemplateError, ScafValidatio
 from .managed_paths import inspect_managed_path
 
 
-def _validate_render_source(checkout: Path, copy_root: Path) -> None:
-    if not copy_root.is_relative_to(checkout):
-        raise ScafValidationError(f"Invalid template subdirectory '{copy_root}'.")
-    if copy_root != checkout:
-        relative = copy_root.relative_to(checkout).as_posix()
-        if inspect_managed_path(checkout, relative).kind != "directory":
-            raise ScafValidationError(f"Invalid template subdirectory '{relative}'.")
-
-    checkout = checkout.resolve()
-
+def _validate_checkout(checkout: Path) -> None:
     def visit(directory: Path, real_directory: Path, ancestors: set[Path]) -> None:
         for entry in sorted(directory.iterdir()):
-            path = entry.relative_to(copy_root).as_posix()
+            path = entry.relative_to(checkout).as_posix()
+            if path == ".git":
+                continue
             mode = entry.lstat().st_mode
             resolved = real_directory / entry.name
             if stat.S_ISLNK(mode):
@@ -49,8 +42,16 @@ def _validate_render_source(checkout: Path, copy_root: Path) -> None:
             elif not stat.S_ISREG(mode):
                 raise ScafValidationError(f"Invalid non-regular source path '{path}'.")
 
-    real_root = copy_root.resolve()
-    visit(copy_root, real_root, {real_root})
+    visit(checkout, checkout, {checkout})
+
+
+def _validate_copy_root(checkout: Path, copy_root: Path) -> None:
+    if not copy_root.is_relative_to(checkout):
+        raise ScafValidationError(f"Invalid template subdirectory '{copy_root}'.")
+    if copy_root != checkout:
+        relative = copy_root.relative_to(checkout).as_posix()
+        if inspect_managed_path(checkout, relative).kind != "directory":
+            raise ScafValidationError(f"Invalid template subdirectory '{relative}'.")
 
 
 @dataclass(frozen=True)
@@ -79,9 +80,14 @@ class Copier81Compatibility:
     ) -> Mapping[str, object]:
         """Validate answers; on render replay, keep non-question context data."""
         self.require_supported_version()
+        owner = "Parent" if self._child_name is None else f"Child {self._child_name!r}"
+        # The config and the Jinja loader can read files above _subdirectory.
+        try:
+            _validate_checkout(worker.template.local_abspath)
+        except ScafValidationError as error:
+            raise ScafValidationError(f"{owner}: {error}") from error
         worker._check_unsafe("copy")
         questions = worker.template.questions_data
-        owner = "Parent" if self._child_name is None else f"Child {self._child_name!r}"
         unknown = worker.data.keys() - questions.keys()
         if unknown and not (self._ignore_removed or resolved):
             names = ", ".join(repr(name) for name in sorted(unknown))
@@ -124,17 +130,20 @@ class Copier81Compatibility:
                         continue
                 if name in answers.init:
                     supplied = answers.init[name]
-                    if resolved and isinstance(supplied, str):
-                        # Copier interprets strings as source JSON or YAML, not
-                        # already-decoded values. Quote them for its validation.
+                    validation_input = supplied
+                    if resolved:
+                        # Copier treats strings and YAML bytes as serialized
+                        # input. Re-encode for validation, not for rendering.
                         type_name = question.get_type_name()
-                        if type_name == "json":
-                            supplied = json.dumps(supplied)
-                        elif type_name == "yaml":
-                            supplied = yaml.safe_dump(supplied)
-                    answer = question.parse_answer(supplied)
+                        if type_name == "json" and isinstance(supplied, str):
+                            validation_input = json.dumps(supplied)
+                        elif type_name == "yaml" and isinstance(supplied, (str, bytes)):
+                            validation_input = yaml.safe_dump(supplied)
+                        answer = supplied
+                    else:
+                        answer = question.parse_answer(supplied)
                     # Copier's validator parses its input itself (e.g. JSON text).
-                    if not question.validate_answer(supplied):
+                    if not question.validate_answer(validation_input):
                         raise ScafAnswerError(f"{label} is invalid")
                 elif worker.defaults or secret_default:
                     answer = question.get_default()
@@ -150,6 +159,7 @@ class Copier81Compatibility:
                 InvalidTypeError,
                 ValidationError,
                 TemplateError,
+                yaml.YAMLError,
             ) as error:
                 raise ScafAnswerError(f"{label}: {error}") from error
             answers.user[name] = answer
@@ -164,7 +174,7 @@ class Copier81Compatibility:
         self.require_supported_version()
         self.collect_answers(worker, resolved=True)
         copy_root = worker.template_copy_root
-        _validate_render_source(worker.template.local_abspath, copy_root)
+        _validate_copy_root(worker.template.local_abspath, copy_root)
 
         # Copier checks existing bytes before writing, so validate the destination
         # before even asking it whether this path may be rendered.
@@ -183,6 +193,12 @@ class Copier81Compatibility:
                 raise ScafValidationError(
                     f"Invalid rendered path '{path}': {facts.kind}."
                 )
+            if (
+                facts.kind == "regular"
+                and not kwargs.get("is_symlink", False)
+                and facts.path.read_bytes() == kwargs.get("expected_contents", b"")
+            ):
+                return False
             return render_allowed(path, **kwargs)
 
         def reject_conflict(path: Path) -> bool:
