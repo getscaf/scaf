@@ -1,0 +1,47 @@
+[build-system]
+requires = ["setuptools>=69"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "scaf"
+dynamic = ["version", "dependencies"]
+requires-python = ">=3.10"
+description = "Compose and update projects from Copier templates"
+readme = "README.md"
+
+[project.scripts]
+scaf = "scaf_cli.cli:console_main"
+
+[project.optional-dependencies]
+test = ["pytest==8.4.1"]
+
+[dependency-groups]
+dev = [
+  "bandit==1.7.5",
+  "black==24.3.0",
+  "build>=1.2,<2",
+  "isort==5.12.0",
+  "pip-tools>=7.4,<8",
+  "pre-commit>=4,<5",
+  "ruff==0.0.290",
+]
+
+[tool.setuptools]
+package-dir = {"" = "src"}
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.dynamic]
+version = {attr = "scaf_cli.version.__version__"}
+dependencies = {file = ["requirements-runtime.in"]}
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra"
+
+[tool.isort]
+profile = "black"
+
+[tool.ruff]
+ignore = ["E501"]
