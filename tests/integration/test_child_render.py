@@ -1,4 +1,5 @@
 import sys
+from collections import Counter
 from pathlib import Path
 
 import pytest
@@ -264,7 +265,9 @@ def test_rejects_nonregular_rendered_output_without_reading_it(
         render(child, {"kind": kind, "target": str(target)})
 
 
-@pytest.mark.parametrize("kind", ["escaping", "dangling", "subdirectory", "internal"])
+@pytest.mark.parametrize(
+    "kind", ["escaping", "dangling", "subdirectory", "internal", "cycle"]
+)
 def test_source_link_policy(tmp_path, isolate_git_config, monkeypatch, kind):
     config = {"_subdirectory": "alias"} if kind == "subdirectory" else {}
     repo = create_copier_template(
@@ -276,6 +279,7 @@ def test_source_link_policy(tmp_path, isolate_git_config, monkeypatch, kind):
         "dangling": "missing",
         "subdirectory": "real",
         "internal": "real/normal",
+        "cycle": ".",
     }[kind]
     (repo / "alias").symlink_to(target, target_is_directory=kind == "subdirectory")
     git(repo, "add", "alias")
@@ -297,6 +301,38 @@ def test_source_link_policy(tmp_path, isolate_git_config, monkeypatch, kind):
         else:
             with pytest.raises(ScafValidationError, match="child.*alias"):
                 render(child)
+
+
+def test_checkout_preflight_scans_each_directory_once(
+    tmp_path, isolate_git_config, monkeypatch
+):
+    directories = [f"step-{i}" for i in range(4)]
+    repo = create_copier_template(
+        tmp_path / "source", {}, {f"{name}/payload": "data" for name in directories}
+    )
+    for current, following in zip(directories, directories[1:]):
+        for link in ("first", "second"):
+            (repo / current / link).symlink_to(
+                f"../{following}", target_is_directory=True
+            )
+    git(repo, "add", ".")
+    git(repo, "commit", "-m", "Add two aliases to every successive directory")
+
+    scans = Counter()
+    iterdir = Path.iterdir
+
+    def count_scan(path):
+        canonical = path.resolve()
+        if canonical.name in directories:
+            scans[canonical.name] += 1
+        return iterdir(path)
+
+    with ResolutionWorkspace(tmp_path / "checkout") as workspace:
+        child = workspace.resolve(str(repo), None, tmp_path)
+        monkeypatch.setattr(Path, "iterdir", count_scan)
+        assert resolve_child_answers("child", child, {}) == {}
+
+    assert scans == dict.fromkeys(directories, 1)
 
 
 @pytest.mark.parametrize("phase", ["include", "render-load", "question-load"])

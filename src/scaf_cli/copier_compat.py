@@ -20,7 +20,16 @@ from .managed_paths import inspect_managed_path
 
 
 def _validate_checkout(checkout: Path) -> None:
-    def visit(directory: Path, real_directory: Path, ancestors: set[Path]) -> None:
+    ancestors: set[Path] = set()
+    visited: set[Path] = set()
+
+    def visit(directory: Path, real_directory: Path) -> None:
+        if real_directory in ancestors:
+            path = directory.relative_to(checkout).as_posix()
+            raise ScafValidationError(f"Unsafe source directory cycle at '{path}'.")
+        if real_directory in visited:
+            return
+        ancestors.add(real_directory)
         for entry in sorted(directory.iterdir()):
             path = entry.relative_to(checkout).as_posix()
             if path == ".git":
@@ -34,15 +43,18 @@ def _validate_checkout(checkout: Path) -> None:
                     raise ScafValidationError(
                         f"Invalid source symlink '{path}': {error}"
                     ) from error
-                if not resolved.is_relative_to(checkout) or resolved in ancestors:
+                if not resolved.is_relative_to(checkout):
                     raise ScafValidationError(f"Unsafe source symlink '{path}'.")
                 mode = resolved.lstat().st_mode
             if stat.S_ISDIR(mode):
-                visit(entry, resolved, ancestors | {resolved})
+                visit(entry, resolved)
             elif not stat.S_ISREG(mode):
                 raise ScafValidationError(f"Invalid non-regular source path '{path}'.")
 
-    visit(checkout, checkout, {checkout})
+        ancestors.remove(real_directory)
+        visited.add(real_directory)
+
+    visit(checkout, checkout)
 
 
 def _validate_copy_root(checkout: Path, copy_root: Path) -> None:
