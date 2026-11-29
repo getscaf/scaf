@@ -1,0 +1,334 @@
+import hashlib
+import json
+import re
+import stat
+from collections.abc import Mapping
+from dataclasses import asdict, dataclass
+from pathlib import Path
+from typing import Literal
+
+import yaml
+
+from .errors import ScafValidationError
+from .inventory import FileRecord
+from .managed_paths import inspect_managed_path
+from .manifest import (
+    ComposeManifest,
+    ConcatRule,
+    PreferRule,
+    _ManifestLoader,
+    parse_manifest,
+)
+from .ownership import Owner
+from .paths import normalize_relative_path
+from .sources import VALID_REQUEST_KINDS, ResolvedSource
+from .version import __version__
+
+_SCHEMA_VERSION = 1
+_OWNER_KINDS = ("parent", "child", "render", "concat", "prefer")
+
+
+@dataclass(frozen=True)
+class ManagedFileState:
+    path: str
+    owner: str
+    sources: tuple[str, ...]
+    sha256: str
+    mode: int
+    executable: bool
+    kind: Literal["text", "binary"]
+
+
+@dataclass(frozen=True)
+class ProjectState:
+    manifest: Mapping[str, object]
+    lock: Mapping[str, object]
+    answers: Mapping[str, Mapping[str, object]]
+    files: tuple[ManagedFileState, ...]
+
+
+def managed_state_path(raw: str) -> str:
+    path = normalize_relative_path(raw, "managed path")
+    if path.split("/", 1)[0].casefold() == ".scaf":
+        raise ScafValidationError(
+            f"Managed path {raw!r} targets reserved .scaf metadata"
+        )
+    return path
+
+
+def _manifest_snapshot(manifest: ComposeManifest, parent: ResolvedSource) -> dict:
+    snapshot = {
+        "schema_version": _SCHEMA_VERSION,
+        "parent": {"repo": parent.locator, "requested_ref": parent.requested_ref},
+    }
+    if manifest.minimum_scaf_version is not None:
+        snapshot["_min_scaf_version"] = manifest.minimum_scaf_version
+    dependencies = []
+    for child in manifest.dependencies:
+        dependency = {"name": child.name, "repo": child.repo}
+        if child.ref is not None:
+            dependency["ref"] = child.ref
+        dependency.update(
+            answers=dict(sorted(child.answers.items())),
+            exclude=[glob.raw for glob in child.exclude],
+            suppress=[glob.raw for glob in child.suppress],
+            context=[glob.raw for glob in child.context],
+        )
+        dependencies.append(dependency)
+    snapshot["dependencies"] = dependencies
+    compose = {}
+    for path, rule in sorted(manifest.compose.items()):
+        fields = {"strategy": rule.strategy}
+        if isinstance(rule, ConcatRule):
+            fields.update(
+                sources=list(rule.sources),
+                separator=rule.separator,
+                dedupe_lines=rule.dedupe_lines,
+                header=rule.header,
+            )
+        elif isinstance(rule, PreferRule):
+            fields["source"] = rule.source
+        compose[path] = fields
+    snapshot["compose"] = compose
+    return snapshot
+
+
+def _source_lock(source: ResolvedSource) -> dict:
+    return {
+        "repo": source.resolved_locator,
+        "requested_ref": source.requested_ref,
+        "selector_kind": source.selector_kind,
+        "selected_ref": source.selected_ref,
+        "commit": source.commit,
+    }
+
+
+def build_project_state(
+    manifest: ComposeManifest,
+    parent: ResolvedSource,
+    children: Mapping[str, ResolvedSource],
+    answers: Mapping[str, Mapping[str, object]],
+    ownership: Mapping[str, Owner],
+    files: Mapping[str, FileRecord],
+) -> ProjectState:
+    """Snapshot accepted inventories; `answers` must already exclude all secrets."""
+    managed = []
+    for path, record in sorted(files.items()):
+        owner = ownership[path]
+        mode = stat.S_IMODE(record.mode)
+        managed.append(
+            ManagedFileState(
+                path=managed_state_path(path),
+                owner=owner.kind,
+                sources=tuple(name for name in owner.sources if name != "parent"),
+                sha256=hashlib.sha256(record.content).hexdigest(),
+                mode=mode,
+                executable=bool(mode & 0o111),
+                kind=record.kind,
+            )
+        )
+    return ProjectState(
+        manifest=_manifest_snapshot(manifest, parent),
+        lock={
+            "schema_version": _SCHEMA_VERSION,
+            "parent": _source_lock(parent),
+            "children": {
+                name: _source_lock(source) for name, source in sorted(children.items())
+            },
+        },
+        answers={
+            name: dict(sorted(values.items()))
+            for name, values in sorted(answers.items())
+        },
+        files=tuple(managed),
+    )
+
+
+def _dump_yaml(path: Path, data: Mapping[str, object]) -> None:
+    path.write_text(yaml.safe_dump(dict(data), sort_keys=False), encoding="utf-8")
+
+
+def write_project_state(project_root: Path, state: ProjectState) -> None:
+    """Write metadata into a fresh candidate, not an existing project."""
+    metadata = project_root / ".scaf"
+    metadata.mkdir()
+    answers = metadata / "answers"
+    answers.mkdir()
+    _dump_yaml(metadata / "manifest.yml", state.manifest)
+    _dump_yaml(metadata / "lock.yml", state.lock)
+    for name, values in sorted(state.answers.items()):
+        if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name):
+            raise ScafValidationError(f"Invalid answer file name {name!r}")
+        _dump_yaml(answers / f"{name}.yml", values)
+    payload = {
+        "schema_version": _SCHEMA_VERSION,
+        "files": [
+            asdict(record) for record in sorted(state.files, key=lambda row: row.path)
+        ],
+    }
+    (metadata / "state.json").write_text(
+        json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8"
+    )
+
+
+def _read_state(project_root: Path, name: str) -> str:
+    path = project_root / ".scaf" / name
+    try:
+        facts = inspect_managed_path(project_root, f".scaf/{name}")
+        if facts.kind != "regular":
+            raise ScafValidationError(f"Expected a regular file, found {facts.kind}")
+        return facts.path.read_text(encoding="utf-8")
+    except (OSError, UnicodeError, ScafValidationError) as error:
+        raise ScafValidationError(f"Cannot read {path}: {error}") from error
+
+
+def _check_yaml_cycles(value: object, active: set[int], seen: set[int]) -> None:
+    if not isinstance(value, (dict, list, tuple, set)) or id(value) in seen:
+        return
+    if id(value) in active:
+        raise ValueError("Recursive YAML alias")
+    active.add(id(value))
+    for child in value.values() if isinstance(value, dict) else value:
+        _check_yaml_cycles(child, active, seen)
+    active.remove(id(value))
+    seen.add(id(value))
+
+
+def _load_mapping(project_root: Path, name: str, *, versioned: bool = True) -> dict:
+    text = _read_state(project_root, name)
+    try:
+        if name.endswith(".json"):
+            data = json.loads(text)
+        else:
+            # Same strict SafeLoader as scaf.yaml; no unsafe constructors.
+            data = yaml.load(text, Loader=_ManifestLoader)  # nosec B506
+            _check_yaml_cycles(data, set(), set())
+    except (yaml.YAMLError, ValueError, OverflowError, RecursionError) as error:
+        raise ScafValidationError(f"Invalid .scaf/{name}: {error}") from error
+    if not isinstance(data, dict) or not all(isinstance(key, str) for key in data):
+        raise ScafValidationError(
+            f"Invalid .scaf/{name}: expected a mapping with string keys"
+        )
+    if versioned:
+        version = data.get("schema_version")
+        if not _is_integer(version) or version != _SCHEMA_VERSION:
+            raise ScafValidationError(
+                f"Unsupported schema_version {version!r} in .scaf/{name}"
+            )
+    return data
+
+
+def _is_integer(value: object) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def _validate_source(data: object, label: str, *, locked: bool = False) -> None:
+    def nonempty(value: object) -> bool:
+        return isinstance(value, str) and bool(value)
+
+    if not isinstance(data, dict) or not nonempty(data.get("repo")):
+        raise ScafValidationError(f"Invalid repo in {label}")
+    requested = data.get("requested_ref")
+    if "requested_ref" not in data or (
+        requested is not None and not nonempty(requested)
+    ):
+        raise ScafValidationError(f"Invalid requested_ref in {label}")
+    if locked:
+        kind = data.get("selector_kind")
+        if (
+            not isinstance(kind, str)
+            or kind not in VALID_REQUEST_KINDS
+            or (kind == "omitted") != (requested is None)
+        ):
+            raise ScafValidationError(f"Invalid selector_kind in {label}")
+        if not nonempty(data.get("selected_ref")):
+            raise ScafValidationError(f"Invalid selected_ref in {label}")
+        commit = data.get("commit")
+        if not isinstance(commit, str) or not re.fullmatch(
+            r"[0-9a-f]{40}(?:[0-9a-f]{24})?", commit
+        ):
+            raise ScafValidationError(f"Invalid commit in {label}")
+
+
+def _load_files(project_root: Path) -> tuple[ManagedFileState, ...]:
+    files = _load_mapping(project_root, "state.json").get("files")
+    if not isinstance(files, list):
+        raise ScafValidationError("Invalid files list in .scaf/state.json")
+    managed = []
+    paths = set()
+    for row in files:
+        if not isinstance(row, dict):
+            raise ScafValidationError("Expected file entry mapping in .scaf/state.json")
+        path = managed_state_path(row.get("path"))
+        folded = path.casefold()
+        if folded in paths:
+            raise ScafValidationError(
+                f"Duplicate managed path {path!r} in .scaf/state.json"
+            )
+        paths.add(folded)
+        owner, sources, digest = row.get("owner"), row.get("sources"), row.get("sha256")
+        mode, executable, kind = row.get("mode"), row.get("executable"), row.get("kind")
+        invalid = None
+        if owner not in _OWNER_KINDS:
+            invalid = "owner"
+        elif not isinstance(sources, list) or not all(
+            isinstance(name, str) for name in sources
+        ):
+            invalid = "sources"
+        elif not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest):
+            invalid = "sha256"
+        elif not _is_integer(mode) or not 0 <= mode <= 0o7777:
+            invalid = "mode"
+        elif not isinstance(executable, bool) or executable != bool(mode & 0o111):
+            invalid = "executable"
+        elif kind not in ("text", "binary"):
+            invalid = "kind"
+        if invalid:
+            raise ScafValidationError(
+                f"Invalid {invalid} for managed path {path!r} in .scaf/state.json"
+            )
+        managed.append(
+            ManagedFileState(
+                path, owner, tuple(sources), digest, mode, executable, kind
+            )
+        )
+    for record in managed:
+        parts = record.path.casefold().split("/")
+        for index in range(1, len(parts)):
+            prefix = "/".join(parts[:index])
+            if prefix in paths:
+                raise ScafValidationError(
+                    f"Managed path {record.path!r} has file ancestor {prefix!r} in .scaf/state.json"
+                )
+    return tuple(sorted(managed, key=lambda row: row.path))
+
+
+def load_project_state(project_root: Path) -> ProjectState:
+    manifest = _load_mapping(project_root, "manifest.yml")
+    _validate_source(manifest.get("parent"), ".scaf/manifest.yml parent")
+    # Revalidate dependency names, glob fields, and compose paths with the
+    # same parser as scaf.yaml, excluding the snapshot envelope.
+    manifest_body = {
+        key: value
+        for key, value in manifest.items()
+        if key not in {"schema_version", "parent"}
+    }
+    try:
+        parsed = parse_manifest(yaml.safe_dump(manifest_body), __version__)
+    except ScafValidationError as error:
+        raise ScafValidationError(f"Invalid .scaf/manifest.yml: {error}") from error
+    names = {dependency.name for dependency in parsed.dependencies}
+    lock = _load_mapping(project_root, "lock.yml")
+    _validate_source(lock.get("parent"), ".scaf/lock.yml parent", locked=True)
+    children = lock.get("children")
+    if not isinstance(children, dict) or children.keys() != names:
+        raise ScafValidationError(
+            "Children in .scaf/lock.yml must match .scaf/manifest.yml"
+        )
+    for name in sorted(names):
+        _validate_source(children[name], f".scaf/lock.yml child {name!r}", locked=True)
+    answers = {
+        name: _load_mapping(project_root, f"answers/{name}.yml", versioned=False)
+        for name in ("parent", *sorted(names))
+    }
+    return ProjectState(manifest, lock, answers, _load_files(project_root))
