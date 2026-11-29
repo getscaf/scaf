@@ -92,6 +92,54 @@ def test_render_error_preserves_original_error_and_removes_staging(tmp_path):
     assert list(tmp_path.iterdir()) == []
 
 
+@pytest.mark.skipif(os.geteuid() == 0, reason="root can remove files from mode 0555")
+def test_failed_parent_task_removes_read_only_staging_without_following_links(tmp_path):
+    destination = tmp_path / "project"
+    outside = tmp_path / "outside"
+    outside.mkdir(mode=0o555)
+    error = ScafTemplateError("parent task failed")
+
+    def fail_task(root):
+        read_only = root / "read-only"
+        read_only.mkdir()
+        (read_only / "partial").touch()
+        (read_only / "outside-link").symlink_to(outside, target_is_directory=True)
+        read_only.chmod(0o555)
+        raise error
+
+    try:
+        with pytest.raises(ScafTemplateError) as raised:
+            staging.stage_create(destination, fail_task)
+        assert raised.value is error
+        assert stat.S_IMODE(outside.stat().st_mode) == 0o555
+        assert list(tmp_path.iterdir()) == [outside]
+    finally:
+        for leftover in tmp_path.glob(".project.scaf-*/read-only"):
+            leftover.chmod(0o755)
+
+
+def test_unremovable_staging_reports_leftover_without_masking_render_error(tmp_path):
+    destination = tmp_path / "project"
+    outside = tmp_path / "outside"
+    outside.mkdir(mode=0o555)
+    error = ScafTemplateError("parent task failed")
+
+    def fail_task(root):
+        root.rmdir()
+        root.symlink_to(outside, target_is_directory=True)
+        raise error
+
+    with pytest.raises(ScafTemplateError) as raised:
+        staging.stage_create(destination, fail_task)
+    assert raised.value is error
+    (leftover,) = tmp_path.glob(".project.scaf-*")
+    assert leftover.is_symlink()
+    diagnostics = getattr(error, "__notes__", [str(error.__cause__)])
+    assert any(str(leftover) in message for message in diagnostics)
+    assert stat.S_IMODE(outside.stat().st_mode) == 0o555
+    assert not destination.exists()
+
+
 def test_state_error_removes_staging(tmp_path):
     destination = tmp_path / "project"
 

@@ -36,6 +36,32 @@ def commit_create(staging_root: Path, destination: Path) -> None:
     rename_directory_noreplace(staging_root, destination)
 
 
+def _restore_directory_access(path: Path | str, dir_fd: int | None = None) -> None:
+    if not stat.S_ISDIR(os.lstat(path, dir_fd=dir_fd).st_mode):
+        return
+    # Open relative to the verified parent and chmod the descriptor, so a
+    # symlink swapped in after lstat cannot redirect the permission change.
+    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=dir_fd)
+    try:
+        directory = os.fstat(fd)
+        mode = stat.S_IMODE(directory.st_mode)
+        writable = mode | stat.S_IWUSR | stat.S_IXUSR
+        if writable != mode and directory.st_uid == os.geteuid():
+            os.fchmod(fd, writable)
+        for name in os.listdir(fd):
+            _restore_directory_access(name, fd)
+    finally:
+        os.close(fd)
+
+
+def _remove_staging(staging_root: Path) -> None:
+    try:
+        shutil.rmtree(staging_root)
+    except OSError:
+        _restore_directory_access(staging_root)
+        shutil.rmtree(staging_root)
+
+
 def stage_create(destination: Path, render: Callable[[Path], None]) -> None:
     """Give the caller an isolated sibling to build and finalize before commit."""
     if "\x00" in str(destination):
@@ -56,11 +82,16 @@ def stage_create(destination: Path, render: Callable[[Path], None]) -> None:
         commit_create(staging_root, destination)
     except BaseException as error:
         try:
-            shutil.rmtree(staging_root)
-        except FileNotFoundError:
-            pass
-        except OSError as cleanup_error:
-            error.add_note(
-                f"Cannot remove staging directory '{staging_root}': {cleanup_error}"
-            )
+            _remove_staging(staging_root)
+        except (OSError, RecursionError) as cleanup_error:
+            if not (
+                isinstance(cleanup_error, FileNotFoundError)
+                and cleanup_error.filename == str(staging_root)
+            ):
+                note = (
+                    f"Cannot remove staging directory '{staging_root}': {cleanup_error}"
+                )
+                if not hasattr(error, "add_note"):  # Python 3.10
+                    raise error from ScafTransactionError(note)
+                error.add_note(note)
         raise

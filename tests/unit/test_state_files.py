@@ -3,13 +3,14 @@ from types import MappingProxyType
 
 import pytest
 import yaml
+from support.git_repositories import commit_files, init_repository
 
 from scaf_cli.answers import storable_answers
 from scaf_cli.errors import ScafValidationError
 from scaf_cli.inventory import FileRecord
 from scaf_cli.manifest import parse_manifest
 from scaf_cli.ownership import Owner
-from scaf_cli.sources import ResolvedSource
+from scaf_cli.sources import ResolutionWorkspace, ResolvedSource
 from scaf_cli.staging import write_candidate
 from scaf_cli.state_files import build_project_state, load_project_state
 
@@ -135,6 +136,44 @@ def test_state_serializes_normalized_manifest_and_canonical_locks(candidate):
     assert (
         (metadata / "lock.yml").read_text().startswith("schema_version: 1\nparent:\n")
     )
+
+
+@pytest.mark.parametrize(
+    "absolute", [False, True], ids=["relative", "absolute-symlink"]
+)
+def test_manifest_serializes_resolver_child_locator(
+    tmp_path, isolate_git_config, absolute
+):
+    root = tmp_path.resolve()
+    repo = init_repository(root / "child")
+    commit_files(repo, {"copier.yaml": "{}\n"}, "child template")
+    if absolute:
+        alias = root / "alias"
+        alias.symlink_to(repo, target_is_directory=True)
+        requested_locator, expected_locator = str(alias), str(repo)
+    else:
+        (root / "x").mkdir()
+        requested_locator, expected_locator = "./x/../child", "child"
+
+    manifest = parse_manifest(
+        yaml.safe_dump(
+            {"dependencies": [{"name": "tools", "repo": requested_locator}]}
+        ),
+        "1.26.2",
+    )
+    parent = ResolvedSource(str(root), str(root), root, None, "omitted", "HEAD", COMMIT)
+    with ResolutionWorkspace(root / "workspace") as workspace:
+        child = workspace.resolve(manifest.dependencies[0].repo, None, root)
+        state = build_project_state(
+            manifest, parent, {"tools": child}, {"parent": {}, "tools": {}}, {}, {}
+        )
+        write_candidate(root, {}, state)
+
+    metadata = root / ".scaf"
+    snapshot = yaml.safe_load((metadata / "manifest.yml").read_text())
+    lock = yaml.safe_load((metadata / "lock.yml").read_text())
+    assert snapshot["dependencies"][0]["repo"] == expected_locator
+    assert lock["children"]["tools"]["repo"] == str(repo)
 
 
 def test_state_stores_only_safe_answers_and_no_internal_artifacts(candidate):

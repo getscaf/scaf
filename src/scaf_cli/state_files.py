@@ -56,7 +56,11 @@ def managed_state_path(raw: str) -> str:
     return path
 
 
-def _manifest_snapshot(manifest: ComposeManifest, parent: ResolvedSource) -> dict:
+def _manifest_snapshot(
+    manifest: ComposeManifest,
+    parent: ResolvedSource,
+    children: Mapping[str, ResolvedSource],
+) -> dict:
     snapshot = {
         "schema_version": _SCHEMA_VERSION,
         "parent": {"repo": parent.locator, "requested_ref": parent.requested_ref},
@@ -65,7 +69,7 @@ def _manifest_snapshot(manifest: ComposeManifest, parent: ResolvedSource) -> dic
         snapshot["_min_scaf_version"] = manifest.minimum_scaf_version
     dependencies = []
     for child in manifest.dependencies:
-        dependency = {"name": child.name, "repo": child.repo}
+        dependency = {"name": child.name, "repo": children[child.name].locator}
         if child.ref is not None:
             dependency["ref"] = child.ref
         dependency.update(
@@ -128,7 +132,7 @@ def build_project_state(
             )
         )
     return ProjectState(
-        manifest=_manifest_snapshot(manifest, parent),
+        manifest=_manifest_snapshot(manifest, parent, children),
         lock={
             "schema_version": _SCHEMA_VERSION,
             "parent": _source_lock(parent),
