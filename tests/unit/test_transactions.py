@@ -511,6 +511,32 @@ def test_prepare_detects_type_only_changes_in_previous_answers(
     assert journals(tmp_path) == []
 
 
+@pytest.mark.parametrize(
+    ("answer", "changed_stamp"),
+    [
+        ("value: [{stamp}]\n", "2026-08-19T13:00:00+01:00"),
+        ("value: {{{stamp}: example}}\n", "2026-08-19T13:00:00+01:00"),
+        ("value: !!set {{{stamp}: null}}\n", "2026-08-19T13:00:00+01:00"),
+        ("value: {stamp}\n", "2026-08-19T12:00:00"),
+    ],
+    ids=["offset-value", "offset-mapping-key", "offset-set-member", "naive-vs-aware"],
+)
+def test_prepare_rejects_changed_timestamp_offset(
+    tmp_path, project, answer, changed_stamp
+):
+    _, plan = project
+    answers = tmp_path / ".scaf/answers/parent.yml"
+    answers.write_text(answer.format(stamp="2026-08-19T12:00:00Z"))
+    with project_lock(tmp_path):
+        previous = load_project_state(tmp_path)
+        answers.write_text(answer.format(stamp=changed_stamp))
+        edited = snapshot(tmp_path)
+        with pytest.raises(ScafUpdateConflictError, match="changed since planning"):
+            prepare_transaction(tmp_path, plan, previous)
+        assert snapshot(tmp_path) == edited
+        assert journals(tmp_path) == []
+
+
 def test_prepare_checks_managed_state_field_types(tmp_path, project):
     previous, plan = project
     first, *remaining = previous.files

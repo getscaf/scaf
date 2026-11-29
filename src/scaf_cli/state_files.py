@@ -4,6 +4,7 @@ import re
 import stat
 from collections.abc import Callable, Mapping
 from dataclasses import asdict, dataclass
+from datetime import datetime
 from math import isnan
 from pathlib import Path
 from typing import Literal
@@ -27,8 +28,11 @@ from .version import __version__
 
 def _yaml_key(value: object) -> tuple[type, object]:
     # SafeLoader mapping keys and set members are hashable YAML scalars.
-    # NaN needs a stable key because Python deliberately makes it unequal to itself.
     kind = type(value)
+    if kind is datetime:
+        # Python compares aware datetimes by instant, losing the stored offset.
+        return kind, value.isoformat()
+    # NaN needs a stable key because Python deliberately makes it unequal to itself.
     return kind, None if kind is float and isnan(value) else value
 
 
