@@ -274,8 +274,8 @@ def test_preview_requires_compose_without_loading_a_single_template(
         ),
         (
             "token: PRIVATE_SENTINEL\n",
-            {"type": "str", "validator": "This token is blocked"},
-            "This token is blocked",
+            {"type": "str", "validator": "{{ '  This token is blocked  ' }}"},
+            "Parent answer 'token': invalid answer (expected str):   This token is blocked  ",
         ),
         (
             "token: !!bool PRIVATE_SENTINEL\n",
@@ -325,5 +325,5 @@ def test_answer_errors_do_not_print_input(
     assert captured.out == ""
     assert captured.err.startswith("ScafAnswerError: ")
     assert "private_sentinel" not in captured.err.lower()
-    assert captured.err.rstrip().endswith(diagnostic)
+    assert captured.err.endswith(f"{diagnostic}\n")
     assert not destination.exists()

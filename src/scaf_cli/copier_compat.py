@@ -303,10 +303,11 @@ class _AnswerQuestion(Question):
         except Exception:
             return False
         try:
-            message = self.render_value(self.validator, {self.var_name: parsed}).strip()
+            message = self.render_value(self.validator, {self.var_name: parsed})
+            has_message = bool(message.strip())
         except Exception:
             return False
-        if message:
+        if has_message:
             raise _AuthoredAnswerMessage(message=message)
         return True
 
