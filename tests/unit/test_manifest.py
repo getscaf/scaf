@@ -101,6 +101,42 @@ def test_rejects_invalid_manifest(yaml_text, message):
 
 
 @pytest.mark.parametrize(
+    ("yaml_text", "key"),
+    [
+        ("_min_scaf_version: 99.0.0\n_min_scaf_version: 1.26.2", "_min_scaf_version"),
+        ("compose: {x: {strategy: merge, strategy: render}}", "strategy"),
+        ("compose: {x: {<<: {strategy: merge, strategy: render}}}", "strategy"),
+        ("compose: {x: {<<: {}, <<: {strategy: render}}}", "<<"),
+    ],
+    ids=["minimum-version", "strategy", "within-merged-mapping", "merge-key"],
+)
+def test_rejects_duplicate_yaml_keys(yaml_text, key):
+    with pytest.raises(ScafValidationError, match=f"Duplicate YAML key '{key}'"):
+        parse_manifest(yaml_text, "1.26.2")
+
+
+def test_allows_yaml_merge_overrides():
+    manifest = parse_manifest(
+        "dependencies: [{name: python, repo: a, answers: "
+        "{defaults: &defaults {<<: {setting: base}, setting: default}, "
+        "config: {<<: *defaults, setting: custom}}}]",
+        "1.26.2",
+    )
+
+    assert manifest.dependencies[0].answers == {
+        "defaults": {"setting": "default"},
+        "config": {"setting": "custom"},
+    }
+
+
+def test_rejects_excessive_yaml_nesting():
+    yaml_text = "dependencies: " + "[" * 600 + "]" * 600
+
+    with pytest.raises(ScafValidationError, match="nesting is too deep"):
+        parse_manifest(yaml_text, "1.26.2")
+
+
+@pytest.mark.parametrize(
     "name", ["foo-bar", "0python", "with space", "a.b", "café", ""]
 )
 def test_rejects_unsafe_child_identifiers(name):

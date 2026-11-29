@@ -1,11 +1,13 @@
 import re
-from collections.abc import Mapping
+from collections.abc import Hashable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from types import MappingProxyType
 from typing import Literal
 
 import yaml
+from yaml.constructor import ConstructorError
+from yaml.nodes import MappingNode
 
 from .errors import ScafValidationError
 from .paths import RootGlob, normalize_relative_path
@@ -18,6 +20,43 @@ CONCAT_FIELDS = {"strategy", "sources", "separator", "dedupe_lines", "header"}
 PREFER_FIELDS = {"strategy", "source"}
 
 _CHILD_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+
+
+class _ManifestLoader(yaml.SafeLoader):
+    def __init__(self, stream: str):
+        super().__init__(stream)
+        self._checked_mappings: set[MappingNode] = set()
+
+    def flatten_mapping(self, node: MappingNode) -> None:
+        # Check locally declared keys before SafeLoader expands YAML merges.
+        # A merge source may be revisited after it has already been flattened.
+        if node not in self._checked_mappings:
+            self._checked_mappings.add(node)
+            seen = set()
+            for key_node, _ in node.value:
+                is_merge = key_node.tag == "tag:yaml.org,2002:merge"
+                if is_merge or key_node.tag == "tag:yaml.org,2002:value":
+                    key = self.construct_scalar(key_node)
+                else:
+                    key = self.construct_object(key_node)
+                if not isinstance(key, Hashable):
+                    raise ConstructorError(
+                        "while constructing a mapping",
+                        node.start_mark,
+                        "found unhashable key",
+                        key_node.start_mark,
+                    )
+                # The merge directive is distinct from a quoted string key '<<'.
+                entry = (is_merge, key)
+                if entry in seen:
+                    raise ConstructorError(
+                        "while constructing a mapping",
+                        node.start_mark,
+                        f"Duplicate YAML key {key!r}",
+                        key_node.start_mark,
+                    )
+                seen.add(entry)
+        super().flatten_mapping(node)
 
 
 @dataclass(frozen=True)
@@ -164,7 +203,12 @@ def _parse_rule(value: object, path: str, children: set[str]) -> ComposeRule:
 
 def parse_manifest(text: str, current_version: str) -> ComposeManifest:
     try:
-        decoded = yaml.safe_load(text)
+        # _ManifestLoader subclasses SafeLoader and adds no unsafe constructors.
+        decoded = yaml.load(text, Loader=_ManifestLoader)  # nosec B506
+    except RecursionError as error:
+        raise ScafValidationError(
+            "Invalid scaf.yaml: YAML nesting is too deep"
+        ) from error
     except (yaml.YAMLError, ValueError, OverflowError) as error:
         raise ScafValidationError(f"Invalid scaf.yaml: {error}") from error
     data = _mapping(decoded, "scaf.yaml")
