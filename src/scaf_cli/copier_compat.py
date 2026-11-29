@@ -21,7 +21,7 @@ from copier.errors import (
 from copier.template import load_template_config
 from copier.types import MISSING
 from copier.user_data import AnswersMap, Question
-from jinja2 import Environment, StrictUndefined, TemplateAssertionError, TemplateError
+from jinja2 import Environment, StrictUndefined, TemplateError
 from plumbum import ProcessExecutionError, local
 from prompt_toolkit.validation import ValidationError
 from questionary import unsafe_prompt
@@ -276,16 +276,39 @@ class DeferredTask:
     extra_env: Mapping[str, str]
 
 
+class _AuthoredAnswerMessage(ValidationError):
+    """A message emitted by rendering an actual template validator."""
+
+
 class _AnswerQuestion(Question):
+    # Mirror Copier 8.1's choice matching, but keep the selected choice's
+    # validator output separate from failures while rendering/casting choices.
+    def parse_answer(self, answer: object) -> object:
+        parsed = self.cast_answer(answer)
+        choices = self._formatted_choices
+        if not choices:
+            return parsed
+        for choice in choices:
+            if parsed == self.cast_answer(choice.value):
+                if choice.disabled:
+                    raise _AuthoredAnswerMessage(message=choice.disabled)
+                return parsed
+        raise ValueError("Invalid choice")
+
     def validate_answer(self, answer: object) -> bool:
         try:
-            return super().validate_answer(answer)
-        except ValidationError as error:
-            # Copier 8.1 chains exceptions from rendering the validator, but
-            # raises an unchained ValidationError for its authored message.
-            if error.__cause__ is not None:
-                return False
+            parsed = self.parse_answer(answer)
+        except _AuthoredAnswerMessage:
             raise
+        except Exception:
+            return False
+        try:
+            message = self.render_value(self.validator, {self.var_name: parsed}).strip()
+        except Exception:
+            return False
+        if message:
+            raise _AuthoredAnswerMessage(message=message)
+        return True
 
 
 class Copier81Compatibility:
@@ -498,60 +521,62 @@ class Copier81Compatibility:
         environment = worker.jinja_env
         for name, details in questions.items():
             label = f"{self._owner} answer {name!r}"
-            expected = ""
+            expected = "a valid declared type"
+            secret_default = name in secret_defaults
+            missing_default = False
             try:
                 question = _AnswerQuestion(
                     answers=answers, jinja_env=environment, var_name=name, **details
                 )
-                secret_default = name in secret_defaults
                 if secret_default and question.default is MISSING:
-                    raise ScafAnswerError(f"{label} has no default for update")
-                if not question.get_when():
+                    missing_default = True
+                elif not question.get_when():
                     answers.hide(name)
                     if question.default is MISSING:
                         continue
-                type_name = question.get_type_name()
-                expected = f" (expected {type_name})"
+            except Exception:
+                raise ScafAnswerError(
+                    f"{label}: invalid answer (expected {expected})"
+                ) from None
+            if missing_default:
+                raise ScafAnswerError(f"{label} has no default for update")
+
+            try:
+                # Copier verifies this is a supported type before returning it.
+                expected = question.get_type_name()
                 if name in answers.init:
                     supplied = answers.init[name]
                     validation_input = supplied
                     if resolved:
                         # Copier treats strings and YAML bytes as serialized
                         # input. Re-encode for validation, not for rendering.
-                        if type_name == "json" and isinstance(supplied, str):
+                        if expected == "json" and isinstance(supplied, str):
                             validation_input = json.dumps(supplied)
-                        elif type_name == "yaml" and isinstance(supplied, (str, bytes)):
+                        elif expected == "yaml" and isinstance(supplied, (str, bytes)):
                             validation_input = yaml.safe_dump(supplied)
                         answer = supplied
                     else:
                         answer = question.parse_answer(supplied)
                     # Copier's validator parses its input itself (e.g. JSON text).
                     if not question.validate_answer(validation_input):
-                        raise ScafAnswerError(f"{label} is invalid{expected}")
+                        raise ValueError("Invalid answer")
                 elif worker.defaults or secret_default:
                     answer = question.get_default()
-                    if answer is MISSING:
-                        raise ScafAnswerError(f"{label} is required")
                 else:
                     answer = unsafe_prompt(
                         [question.get_questionary_structure()],
                         answers={name: question.get_default()},
                     )[name]
-            except ValidationError as error:
+            except _AuthoredAnswerMessage as error:
                 raise ScafAnswerError(
-                    f"{label} is invalid{expected}: {error.message}"
+                    f"{label}: invalid answer (expected {expected}): {error.message}"
                 ) from None
-            except TemplateAssertionError as error:
-                # Jinja compile-time diagnostics describe the template itself.
-                raise ScafAnswerError(f"{label}: {error}") from None
-            except (
-                ValueError,
-                TypeError,
-                OverflowError,
-                TemplateError,
-                yaml.YAMLError,
-            ):
-                raise ScafAnswerError(f"{label} is invalid{expected}") from None
+            except Exception:
+                raise ScafAnswerError(
+                    f"{label}: invalid answer (expected {expected})"
+                ) from None
+            if answer is MISSING:
+                raise ScafAnswerError(f"{label} is required")
             answers.user[name] = answer
         worker.answers = answers
         return {

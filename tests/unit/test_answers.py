@@ -502,7 +502,9 @@ def test_child_validator_checks_supplied_json_string(copier_template):
 
 @pytest.mark.parametrize("field", ["default", "when"])
 @pytest.mark.parametrize("owner", ["Parent", "Child 'python'"])
-def test_question_jinja_error_names_owner_and_question(copier_template, field, owner):
+def test_question_jinja_error_reports_safe_owner_and_question(
+    copier_template, field, owner
+):
     source = copier_template(
         {
             "setting": {
@@ -511,7 +513,7 @@ def test_question_jinja_error_names_owner_and_question(copier_template, field, o
             }
         }
     )
-    with pytest.raises(ScafAnswerError, match=rf"{owner}.*setting.*misspelled_filter"):
+    with pytest.raises(ScafAnswerError, match=rf"{owner}.*setting.*invalid answer"):
         if owner == "Parent":
             collect_parent_answers(source, {}, True, False, False)
         else:

@@ -255,27 +255,55 @@ def test_preview_requires_compose_without_loading_a_single_template(
         (
             "token: @PRIVATE_SENTINEL\n",
             {"type": "int"},
-            "answers.yml:1:8: found character",
+            "answers.yml:1:8: invalid answers file (ScannerError)",
         ),
         (
             "token: !PRIVATE_SENTINEL ignored\n",
             {"type": "int"},
-            "answers.yml:1:8: could not determine a constructor for the tag",
+            "answers.yml:1:8: invalid answers file (ConstructorError)",
         ),
         (
             "token: PRIVATE_SENTINEL\n",
             {"type": "int"},
-            "Parent answer 'token' is invalid (expected int)",
+            "Parent answer 'token': invalid answer (expected int)",
         ),
         (
             "token: PRIVATE_SENTINEL\n",
             {"type": "str", "validator": "{{ dict()[token]() }}"},
-            "Parent answer 'token' is invalid (expected str)",
+            "Parent answer 'token': invalid answer (expected str)",
         ),
         (
             "token: PRIVATE_SENTINEL\n",
             {"type": "str", "validator": "This token is blocked"},
             "This token is blocked",
+        ),
+        (
+            "token: !!bool PRIVATE_SENTINEL\n",
+            {"type": "bool"},
+            "answers.yml: invalid answers file (KeyError)",
+        ),
+        (
+            "token: !<tag:PRIVATE_SENTINEL,%FF> text\n",
+            {"type": "str"},
+            "answers.yml:1:31: invalid answers file (ScannerError)",
+        ),
+        (
+            "token: PRIVATE_SENTINEL\n",
+            {"type": "str", "choices": ["{{ dict()[token]() }}"]},
+            "Parent answer 'token': invalid answer (expected str)",
+        ),
+        (
+            "token: PRIVATE_SENTINEL\n",
+            {
+                "type": "str",
+                "choices": {
+                    "Disabled": {
+                        "value": "PRIVATE_SENTINEL",
+                        "validator": "{{ 'Value is disabled by the template' }}",
+                    },
+                },
+            },
+            "Parent answer 'token': invalid answer (expected str): Value is disabled by the template",
         ),
     ],
 )
@@ -296,6 +324,6 @@ def test_answer_errors_do_not_print_input(
     captured = capsys.readouterr()
     assert captured.out == ""
     assert captured.err.startswith("ScafAnswerError: ")
-    assert "PRIVATE_SENTINEL" not in captured.err
-    assert diagnostic in captured.err
+    assert "private_sentinel" not in captured.err.lower()
+    assert captured.err.rstrip().endswith(diagnostic)
     assert not destination.exists()
