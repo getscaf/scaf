@@ -1,7 +1,6 @@
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
-from tempfile import TemporaryDirectory
 from typing import Literal
 
 from copier import Worker
@@ -134,6 +133,10 @@ def copier_git_locator(locator: str) -> str:
     return locator
 
 
+def _contain_copier_clones(workspace: ResolutionWorkspace) -> None:
+    workspace.enter_context(Copier81Compatibility.clone_directories(workspace.root))
+
+
 def resolve_dispatch(
     workspace: ResolutionWorkspace,
     parent_repo: str,
@@ -142,8 +145,7 @@ def resolve_dispatch(
     fallback: FallbackRequest | None,
 ) -> DispatchResult:
     """Dispatch from a stable tree, retaining the single local HEAD worker if needed."""
-    clone_root = Path(workspace.enter_context(TemporaryDirectory(dir=workspace.root)))
-    workspace.enter_context(Copier81Compatibility.clone_directories(clone_root))
+    _contain_copier_clones(workspace)
     locator = normalize_copier_git_locator(parent_repo)
     local_root = None
     compose_snapshot = None
@@ -164,9 +166,7 @@ def resolve_dispatch(
                 )
             return _single_dispatch(fallback, local_root)
 
-        if _has_manifest(local_root) and git.has_uncommitted_path(
-            local_root, "scaf.yaml"
-        ):
+        if git.has_uncommitted_path(local_root, "scaf.yaml"):
             raise ScafResolveError(
                 f"Local Git parent {parent_repo!r} is dirty: commit scaf.yaml first."
             )
@@ -187,17 +187,20 @@ def resolve_dispatch(
             compose_snapshot = snapshot
 
     source = workspace.resolve(
-        parent_repo, vcs_ref, invocation_dir, require_clean=False
+        parent_repo, vcs_ref, invocation_dir, require_clean=False, allow_sparse=True
     )
     manifest = inspect_managed_path(source.root, "scaf.yaml")
-    if (
-        local_root is not None
-        and (compose_snapshot is not None or manifest.kind != "missing")
-        and not git.is_clean(local_root)
+    if local_root is not None and (
+        compose_snapshot is not None or manifest.kind != "missing"
     ):
-        raise ScafResolveError(
-            f"Local Git parent {parent_repo!r} is dirty: commit or remove local changes first."
-        )
+        if git.is_sparse(local_root):
+            raise ScafResolveError(
+                f"Local Git parent {parent_repo!r}: sparse checkouts are unsupported; use a full clone."
+            )
+        if not git.is_clean(local_root):
+            raise ScafResolveError(
+                f"Local Git parent {parent_repo!r} is dirty: commit or remove local changes first."
+            )
     if compose_snapshot is not None and (
         manifest.kind == "missing" or git.head(compose_snapshot) != source.commit
     ):
@@ -237,6 +240,7 @@ def _resolve_child(request: CandidateRequest, spec: DependencySpec) -> ResolvedS
 
 
 def resolve_composition(request: CandidateRequest) -> CompositionAnalysis:
+    _contain_copier_clones(request.workspace)
     parent = request.parent
     manifest = load_manifest(parent.root, __version__)
     # Update can enter the pipeline with an already resolved source.

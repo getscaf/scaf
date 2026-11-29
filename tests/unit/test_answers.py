@@ -394,7 +394,7 @@ def test_finalize_tasks_renders_without_executing(copier_template, tmp_path):
     source = copier_template(
         {
             "name": "world",
-            "_tasks": ["echo {{ name }} > executed", ["echo", "{{ name }}", 7]],
+            "_tasks": ["echo {{ name }} > executed", ["echo", "{{ name }}", "7"]],
         }
     )
     adapter = Copier81Compatibility()

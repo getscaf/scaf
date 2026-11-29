@@ -84,10 +84,13 @@ class ResolutionWorkspace:
         requested_ref: str | None,
         base: Path,
         require_clean: bool = True,
+        *,
+        allow_sparse: bool = False,
     ) -> ResolvedSource:
         """Resolve against base, not cwd. For a child, pass the parent's original
         local repository root, not its temporary checkout. Dispatch canonicalizes
-        relative CLI parent paths before passing them here.
+        relative CLI parent paths before passing them here. Only dispatch may
+        allow sparse sources while it checks a commit for a Compose manifest.
         """
         resolved_locator = normalize_copier_git_locator(locator)
         remote = _is_remote(resolved_locator)
@@ -120,7 +123,7 @@ class ResolutionWorkspace:
                         "not a Git working tree root; use a file:// URL pointing "
                         "to a Git repository instead of a bare path or bundle"
                     )
-                if self._git.is_sparse(path):
+                if not allow_sparse and self._git.is_sparse(path):
                     raise ScafResolveError(
                         "sparse checkouts are unsupported; use a full clone"
                     )

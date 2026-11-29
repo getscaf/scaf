@@ -3,7 +3,8 @@ import os
 import secrets
 import stat
 import sys
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterator, Mapping
+from contextlib import contextmanager
 from pathlib import Path
 
 from .atomic_fs import rename_directory_noreplace
@@ -97,7 +98,9 @@ def _remove_contents(fd: int, *, repair: bool = False) -> None:
             os.close(child_fd)
 
 
-def _remove_staging(name: str, parent_fd: int, expected: os.stat_result) -> None:
+def _remove_verified_directory(
+    name: str, parent_fd: int, expected: os.stat_result
+) -> None:
     try:
         fd = os.open(name, _DIRECTORY_FLAGS, dir_fd=parent_fd)
     except FileNotFoundError:
@@ -111,6 +114,41 @@ def _remove_staging(name: str, parent_fd: int, expected: os.stat_result) -> None
         _rmdir_verified(name, parent_fd, expected)
     finally:
         os.close(fd)
+
+
+@contextmanager
+def claim_copy_destination(destination: Path) -> Iterator[None]:
+    """Create the real Copier destination exclusively, removing only our inode on failure."""
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    parent = destination.parent.resolve(strict=True)
+    parent_fd = os.open(parent, _PARENT_FLAGS)
+    name = destination.name
+    try:
+        try:
+            # Preserve the normal mkdir/umask mode of a native Copier destination.
+            os.mkdir(name, dir_fd=parent_fd)
+        except FileExistsError as error:
+            raise ScafValidationError(
+                f"Destination '{destination}' already exists."
+            ) from error
+        directory_fd = os.open(name, _DIRECTORY_FLAGS, dir_fd=parent_fd)
+        try:
+            expected = os.fstat(directory_fd)
+            try:
+                yield
+            except BaseException as error:
+                try:
+                    _remove_verified_directory(name, parent_fd, expected)
+                except (OSError, RecursionError) as cleanup_error:
+                    note = f"Cannot remove copy destination '{destination}': {cleanup_error}"
+                    if not hasattr(error, "add_note"):  # Python 3.10
+                        raise error from ScafTransactionError(note)
+                    error.add_note(note)
+                raise
+        finally:
+            os.close(directory_fd)
+    finally:
+        os.close(parent_fd)
 
 
 def _verify_render_paths(
@@ -168,7 +206,7 @@ def stage_create(destination: Path, render: Callable[[Path], None]) -> None:
                 commit_create(staging_root, destination, parent_fd=parent_fd)
             except BaseException as error:
                 try:
-                    _remove_staging(name, parent_fd, expected)
+                    _remove_verified_directory(name, parent_fd, expected)
                 except (OSError, RecursionError) as cleanup_error:
                     note = f"Cannot remove staging directory '{staging_root}': {cleanup_error}"
                     if not hasattr(error, "add_note"):  # Python 3.10

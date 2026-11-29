@@ -108,13 +108,16 @@ def test_moved_branch_renders_inspected_commit(
     commit_files(
         source, {"value": "later", "scaf.yaml": "dependencies: []\n"}, "Add Compose"
     )
-    run_copy = copier.Worker.run_copy
+    from scaf_cli import create as create_module
 
-    def move_branch(worker):
+    resolve_dispatch = create_module.resolve_dispatch
+
+    def move_branch(*args, **kwargs):
+        dispatch = resolve_dispatch(*args, **kwargs)
         git(source, "branch", "-f", "moving", "main")
-        return run_copy(worker)
+        return dispatch
 
-    monkeypatch.setattr(copier.Worker, "run_copy", move_branch)
+    monkeypatch.setattr(create_module, "resolve_dispatch", move_branch)
     destination = tmp_path / "output"
     assert create(source, destination, "--defaults", "--vcs-ref", "moving") == 0
     assert (destination / "value").read_text() == "inspected"
@@ -251,3 +254,149 @@ def test_direct_bare_repo_requires_file_url(tmp_path, isolate_git_config, capsys
     stderr = capsys.readouterr().err
     assert "ScafResolveError:" in stderr and "file://" in stderr
     assert not destination.exists()
+
+
+@pytest.mark.parametrize("signal_error", [KeyboardInterrupt, SystemExit])
+@pytest.mark.parametrize("replaced", [False, True])
+def test_interrupt_after_first_write_cleans_only_owned_destination(
+    tmp_path, monkeypatch, capsys, signal_error, replaced
+):
+    source = tmp_path / "template"
+    source.mkdir()
+    (source / "value").write_text("partial")
+    destination = tmp_path / "output"
+    moved = tmp_path / "moved"
+    render_file = copier.Worker._render_file
+
+    def interrupt(worker, path):
+        render_file(worker, path)
+        assert (destination / "value").read_text() == "partial"
+        if replaced:
+            destination.rename(moved)
+            destination.mkdir()
+            (destination / "external").write_text("leave intact")
+        raise signal_error
+
+    monkeypatch.setattr(copier.Worker, "_render_file", interrupt)
+    assert create(source, destination, "--defaults") == 2
+    stderr = capsys.readouterr().err
+    assert "ScafTemplateError: Execution stopped by user" in stderr
+    assert "Traceback" not in stderr
+    if replaced:
+        assert (destination / "external").read_text() == "leave intact"
+    else:
+        assert not destination.exists()
+
+
+def test_destination_claim_does_not_overwrite_a_directory_created_while_prompting(
+    tmp_path, monkeypatch, capsys
+):
+    source = tmp_path / "template"
+    source.mkdir()
+    (source / "copier.yaml").write_text("label: default\n")
+    (source / "value").write_text("template output")
+    destination = tmp_path / "output"
+
+    def answer(*args, **kwargs):
+        destination.mkdir()
+        (destination / "external").write_text("leave intact")
+        return {"label": "answered"}
+
+    monkeypatch.setattr("copier.main.unsafe_prompt", answer)
+    assert create(source, destination) == 2
+    assert "already exists" in capsys.readouterr().err
+    assert {p.name for p in destination.iterdir()} == {"external"}
+
+
+@pytest.mark.parametrize("ref", ["v1.0.0", "release"])
+def test_sparse_single_template_renders_the_full_selected_commit(
+    tmp_path, isolate_git_config, ref
+):
+    source = create_copier_template(
+        tmp_path / "template", {}, {"kept/file": "included", "other/file": "selected"}
+    )
+    git(source, "tag", "v1.0.0")
+    git(source, "branch", "release")
+    commit_files(source, {"other/file": "new HEAD"}, "Change HEAD")
+    git(source, "sparse-checkout", "set", "--cone", "kept")
+    assert not (source / "other/file").exists()
+    destination = tmp_path / "output"
+    assert create(source, destination, "--defaults", "--vcs-ref", ref) == 0
+    assert (destination / "other/file").read_text() == "selected"
+
+
+def test_sparse_omission_is_not_a_deleted_manifest_at_an_older_single_tag(
+    tmp_path, isolate_git_config
+):
+    source = create_copier_template(tmp_path / "template", {}, {"kept/file": "single"})
+    git(source, "tag", "v1.0.0")
+    commit_files(source, {"scaf.yaml": "dependencies: []\n"}, "Add manifest")
+    git(source, "sparse-checkout", "set", "--no-cone", "/kept/")
+    assert not (source / "scaf.yaml").exists()
+    assert not git(source, "status", "--porcelain")
+    destination = tmp_path / "output"
+    assert create(source, destination, "--defaults", "--vcs-ref", "v1.0.0") == 0
+    assert (destination / "kept/file").read_text() == "single"
+
+
+def test_native_skip_if_exists_does_not_skip_new_output(tmp_path):
+    source = tmp_path / "template"
+    source.mkdir()
+    (source / "copier.yaml").write_text("_skip_if_exists: [value]\n")
+    (source / "value").write_text("new")
+    destination = tmp_path / "output"
+    assert create(source, destination) == 0
+    assert (destination / "value").read_text() == "new"
+
+
+@pytest.mark.parametrize(
+    "tasks, location",
+    [
+        ({"cmd": "echo"}, "_tasks"),
+        ([[]], "_tasks[0]"),
+        ([{"cmd": "echo"}], "_tasks[0]"),
+        ([["echo", 123]], "_tasks[0]"),
+    ],
+)
+def test_malformed_fallback_tasks_are_template_errors(
+    tmp_path, capsys, tasks, location
+):
+    import yaml
+
+    source = tmp_path / "template"
+    source.mkdir()
+    (source / "copier.yaml").write_text(yaml.safe_dump({"_tasks": tasks}))
+    (source / "value").write_text("should not render")
+    destination = tmp_path / "output"
+    assert create(source, destination, "--defaults") == 2
+    stderr = capsys.readouterr().err
+    assert "ScafTemplateError: " in stderr
+    assert location in stderr
+    assert "Traceback" not in stderr
+    assert not destination.exists()
+
+
+@pytest.mark.parametrize(
+    "file_value, injected, matches",
+    [
+        ([[True]], [[1]], False),
+        ({"nested": [1]}, {"nested": [1.0]}, False),
+        ({True: "v"}, {1: "v"}, False),
+        ({"nested": [1]}, {"nested": [1]}, True),
+    ],
+)
+def test_answer_merge_compares_nested_value_types(
+    tmp_path, file_value, injected, matches
+):
+    import yaml
+
+    from scaf_cli.create import load_create_answers
+    from scaf_cli.errors import ScafAnswerError
+
+    path = tmp_path / "answers.yml"
+    path.write_text(yaml.safe_dump({"value": file_value}))
+    if matches:
+        assert load_create_answers(path, {"value": injected}) == {"value": injected}
+    else:
+        with pytest.raises(ScafAnswerError, match="'value' differs"):
+            load_create_answers(path, {"value": injected})

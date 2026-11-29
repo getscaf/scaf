@@ -2,10 +2,11 @@ import json
 import os
 import stat
 from collections.abc import Iterator, Mapping
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from subprocess import CalledProcessError
+from tempfile import TemporaryDirectory
 
 import copier
 import yaml
@@ -34,6 +35,7 @@ from .errors import (
 from .filters import register_builtin_filters
 from .managed_paths import inspect_managed_path
 from .paths import normalize_relative_path
+from .staging import claim_copy_destination
 
 
 def _validate_checkout(checkout: Path) -> None:
@@ -165,6 +167,8 @@ class DeferredTask:
 
 
 class Copier81Compatibility:
+    _clone_workspace: Path | None = None
+
     def __init__(
         self, *, child_name: str | None = None, ignore_removed: bool = False
     ) -> None:
@@ -179,21 +183,28 @@ class Copier81Compatibility:
                 f"Scaf Compose requires Copier 8.1.0; found {copier.__version__}."
             )
 
-    @staticmethod
+    @classmethod
     @contextmanager
-    def clone_directories(root: Path) -> Iterator[None]:
+    def clone_directories(cls, root: Path) -> Iterator[None]:
         """Contain Copier 8.1 clones, including clones that fail before caching."""
-        Copier81Compatibility.require_supported_version()
-        original = vcs.mkdtemp
-
-        def allocate(*, prefix: str, dir: Path = root) -> str:
-            return original(prefix=prefix, dir=dir)
-
-        vcs.mkdtemp = allocate
-        try:
+        cls.require_supported_version()
+        previous = cls._clone_workspace
+        if previous == root:
             yield
-        finally:
-            vcs.mkdtemp = original
+            return
+        original = vcs.mkdtemp
+        with TemporaryDirectory(dir=root) as scratch:
+
+            def allocate(*, prefix: str, dir: str = scratch) -> str:
+                return original(prefix=prefix, dir=dir)
+
+            vcs.mkdtemp = allocate
+            cls._clone_workspace = root
+            try:
+                yield
+            finally:
+                cls._clone_workspace = previous
+                vcs.mkdtemp = original
 
     @staticmethod
     def template_snapshot(worker: Worker) -> Path:
@@ -228,11 +239,45 @@ class Copier81Compatibility:
             raise ScafValidationError(f"Invalid {config_path.name}: {error}") from error
 
     @staticmethod
+    def _validate_tasks(worker: Worker) -> None:
+        tasks = worker.template.config_data.get("tasks", [])
+        if not isinstance(tasks, list):
+            raise ScafTemplateError("Invalid _tasks: expected a list of task commands.")
+        for index, task in enumerate(tasks):
+            if not (
+                isinstance(task, str)
+                or (
+                    isinstance(task, list)
+                    and task
+                    and all(isinstance(arg, str) for arg in task)
+                )
+            ):
+                raise ScafTemplateError(
+                    f"Invalid _tasks[{index}]: expected a command string or a non-empty list of strings."
+                )
+
+    @staticmethod
     def run_single_copy(worker: Worker) -> None:
         Copier81Compatibility.require_supported_version()
-        with Copier81Compatibility.translate_errors():
+        with Copier81Compatibility.translate_errors(), ExitStack() as copy_scope:
+            ask = worker._ask
+            cleanup_on_error = worker.cleanup_on_error
+
+            def ask_and_claim() -> None:
+                # Claim the real destination only after Copier has asked its questions.
+                ask()
+                copy_scope.enter_context(
+                    claim_copy_destination(worker.subproject.local_abspath)
+                )
+
             try:
+                Copier81Compatibility._validate_tasks(worker)
+                # Only the identity-checked context may clean up this path.
+                worker.cleanup_on_error = False
+                worker._ask = ask_and_claim
                 worker.run_copy()
+            except (KeyboardInterrupt, SystemExit) as error:
+                raise ScafTemplateError("Execution stopped by user") from error
             except CalledProcessError as error:
                 code = error.returncode
                 detail = f"signal {-code}" if code < 0 else f"exit status {code}"
@@ -241,6 +286,9 @@ class Copier81Compatibility:
                 ) from error
             except (ConfigFileError, InvalidTypeError, OSError, TemplateError) as error:
                 raise ScafTemplateError(f"Template copy failed: {error}") from error
+            finally:
+                worker.cleanup_on_error = cleanup_on_error
+                worker._ask = ask
 
     def collect_answers(
         self, worker: Worker, *, resolved: bool = False, parent_render: bool = False
@@ -250,7 +298,7 @@ class Copier81Compatibility:
         owner = "Parent" if self._child_name is None else f"Child {self._child_name!r}"
         # The config and the Jinja loader can read files above _subdirectory.
         try:
-            _validate_checkout(worker.template.local_abspath)
+            _validate_checkout(self.template_snapshot(worker))
         except ScafValidationError as error:
             raise ScafValidationError(f"{owner}: {error}") from error
         if parent_render:
@@ -422,6 +470,7 @@ class Copier81Compatibility:
 
     def finalize_tasks(self, worker: Worker) -> tuple[DeferredTask, ...]:
         self.require_supported_version()
+        self._validate_tasks(worker)
         result: list[DeferredTask] = []
         for task in worker.template.tasks:
             if isinstance(task.cmd, str):

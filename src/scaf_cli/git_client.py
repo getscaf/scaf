@@ -62,7 +62,7 @@ class GitClient:
                 "--untracked-files=all",
                 *pathspec,
             )
-        ) or self._hidden_paths_dirty(path, *pathspec)
+        ) or self._hidden_paths_dirty(path, *pathspec, sparse_path=relative)
 
     def is_sparse(self, path: Path) -> bool:
         return (
@@ -83,11 +83,25 @@ class GitClient:
 
         return not self._hidden_paths_dirty(path)
 
-    def _hidden_paths_dirty(self, path: Path, *pathspec: str) -> bool:
+    def _hidden_paths_dirty(
+        self, path: Path, *pathspec: str, sparse_path: str | None = None
+    ) -> bool:
         entries = self._run(path, "ls-files", "-v", "-z", *pathspec).split("\0")
-        if not any(
-            entry and (entry[0] == "S" or entry[0].islower()) for entry in entries
+        hidden = [
+            entry
+            for entry in entries
+            if entry and (entry[0] == "S" or entry[0].islower())
+        ]
+        if not hidden:
+            return False
+        if (
+            sparse_path is not None
+            and all(entry[0] in {"S", "s"} for entry in hidden)
+            and not os.path.lexists(path / sparse_path)
+            and self.is_sparse(path)
         ):
+            # This absence is a sparse omission, not a deletion. Compose still
+            # rejects sparse sources; only the pre-dispatch path check uses this.
             return False
 
         # The original index may hide worktree changes.

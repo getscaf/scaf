@@ -511,3 +511,86 @@ def test_head_dispatch_does_not_fall_back_after_observing_compose(
         "changed",
     )
     assert not destination.exists()
+
+
+@pytest.mark.parametrize("deletion", ["staged", "unstaged"])
+@pytest.mark.parametrize("ref", ["HEAD", "v1.0.0"])
+def test_deleted_manifest_is_dirty_even_at_manifest_free_tag(
+    tmp_path, isolate_git_config, capsys, deletion, ref
+):
+    repo = create_copier_template(
+        tmp_path / "parent", {"_subdirectory": "template"}, {"template/value": "file"}
+    )
+    git(repo, "tag", "v1.0.0")
+    (repo / "scaf.yaml").write_text("dependencies: []\n")
+    git(repo, "add", "scaf.yaml")
+    git(repo, "commit", "-m", "Add Compose manifest")
+    if deletion == "staged":
+        git(repo, "rm", "scaf.yaml")
+    else:
+        (repo / "scaf.yaml").unlink()
+    destination = tmp_path / "output"
+    assert_cli_error(
+        capsys,
+        ["create", str(repo), str(destination), "--defaults", "--vcs-ref", ref],
+        "ScafResolveError",
+        "dirty",
+    )
+    assert not destination.exists()
+
+
+@pytest.mark.parametrize("ref", ["HEAD", "v1.0.0"])
+def test_sparse_compose_parent_still_requires_full_clone(parent, tmp_path, capsys, ref):
+    repo = parent(files={"outside/absent": "file"})
+    git(repo, "tag", "v1.0.0")
+    git(repo, "sparse-checkout", "set", "--cone", "template")
+    destination = tmp_path / "output"
+    assert_cli_error(
+        capsys,
+        ["create", str(repo), str(destination), "--defaults", "--vcs-ref", ref],
+        "ScafResolveError",
+        "sparse",
+    )
+    assert not destination.exists()
+
+
+def test_malformed_compose_parent_tasks_use_same_validation(parent, tmp_path, capsys):
+    repo = parent(config={"_tasks": [[]]})
+    destination = tmp_path / "output"
+    assert_cli_error(
+        capsys,
+        ["create", str(repo), str(destination), "--defaults"],
+        "ScafTemplateError",
+        "_tasks[0]",
+    )
+    assert not destination.exists()
+
+
+@pytest.mark.usefixtures("resolution_scratch")
+def test_direct_composition_clone_failure_leaves_no_temporary_checkout(
+    parent, tmp_path
+):
+    from scaf_cli.candidate import AnswerInputs, CandidateRequest, resolve_composition
+    from scaf_cli.errors import ScafResolveError
+    from scaf_cli.sources import ResolutionWorkspace
+
+    repo = parent()
+    commit = git(repo, "rev-parse", "HEAD")
+    (repo / ".gitmodules").write_text(
+        '[submodule "broken"]\n\tpath = broken\n\turl = ./nonexistent\n'
+    )
+    git(repo, "update-index", "--add", "--cacheinfo", f"160000,{commit},broken")
+    git(repo, "add", ".gitmodules")
+    git(repo, "commit", "-m", "Add broken submodule")
+    (repo / "broken").mkdir()
+    assert not git(repo, "status", "--porcelain")
+    workspace_root = tmp_path / "workspace"
+    with ResolutionWorkspace(workspace_root) as workspace:
+        source = workspace.resolve(str(repo), None, tmp_path)
+        with pytest.raises(ScafResolveError, match="Cannot snapshot template"):
+            resolve_composition(
+                CandidateRequest(
+                    workspace, source, AnswerInputs({}, True, False, False), "project"
+                )
+            )
+    assert not list(workspace_root.iterdir())
