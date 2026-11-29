@@ -1,7 +1,7 @@
 import errno
 import os
+import secrets
 import stat
-import tempfile
 from collections.abc import Callable, Mapping
 from pathlib import Path
 
@@ -29,13 +29,32 @@ def write_candidate(
     write_project_state(staging_root, state)
 
 
-def commit_create(staging_root: Path, destination: Path) -> None:
+def _entry_exists(name: str, parent_fd: int) -> bool:
+    try:
+        os.stat(name, dir_fd=parent_fd, follow_symlinks=False)
+    except OSError:
+        # As with lexists(), leave other lookup errors to the actual operation.
+        return False
+    return True
+
+
+def commit_create(
+    staging_root: Path, destination: Path, *, parent_fd: int | None = None
+) -> None:
     """Move a complete candidate into place without overwriting another path."""
-    if os.path.lexists(destination):
+    exists = (
+        os.path.lexists(destination)
+        if parent_fd is None
+        else _entry_exists(destination.name, parent_fd)
+    )
+    if exists:
         raise ScafTransactionError(
             f"Cannot rename '{staging_root}' to '{destination}': destination already exists."
         )
-    rename_directory_noreplace(staging_root, destination)
+    if parent_fd is None:
+        rename_directory_noreplace(staging_root, destination)
+    else:
+        rename_directory_noreplace(staging_root, destination, parent_fd=parent_fd)
 
 
 def _require_same_directory(
@@ -72,24 +91,20 @@ def _remove_contents(fd: int, *, repair: bool = False) -> None:
             os.close(child_fd)
 
 
-def _remove_staging(staging_root: Path, expected: os.stat_result) -> None:
-    parent_fd = os.open(staging_root.parent, _DIRECTORY_FLAGS)
+def _remove_staging(name: str, parent_fd: int, expected: os.stat_result) -> None:
     try:
+        fd = os.open(name, _DIRECTORY_FLAGS, dir_fd=parent_fd)
+    except FileNotFoundError:
+        return
+    try:
+        _require_same_directory(expected, os.fstat(fd), name)
         try:
-            fd = os.open(staging_root.name, _DIRECTORY_FLAGS, dir_fd=parent_fd)
-        except FileNotFoundError:
-            return
-        try:
-            _require_same_directory(expected, os.fstat(fd), staging_root.name)
-            try:
-                _remove_contents(fd)
-            except PermissionError:
-                _remove_contents(fd, repair=True)
-            _rmdir_verified(staging_root.name, parent_fd, expected)
-        finally:
-            os.close(fd)
+            _remove_contents(fd)
+        except PermissionError:
+            _remove_contents(fd, repair=True)
+        _rmdir_verified(name, parent_fd, expected)
     finally:
-        os.close(parent_fd)
+        os.close(fd)
 
 
 def stage_create(destination: Path, render: Callable[[Path], None]) -> None:
@@ -102,31 +117,40 @@ def stage_create(destination: Path, render: Callable[[Path], None]) -> None:
     parent_error = f"Destination parent '{destination.parent}' is not a directory."
     try:
         parent = destination.parent.resolve(strict=True)
+        parent_fd = os.open(parent, _DIRECTORY_FLAGS)
     except (OSError, RuntimeError) as error:
         raise ScafValidationError(parent_error) from error
-    if not parent.is_dir():
-        raise ScafValidationError(parent_error)
 
-    staging_root = Path(
-        tempfile.mkdtemp(prefix=f".{destination.name}.scaf-", dir=parent)
-    )
-    # Keep the inode alive so replacing the directory cannot recycle its identity.
-    staging_fd = os.open(staging_root, _DIRECTORY_FLAGS)
     try:
-        expected = os.fstat(staging_fd)
-        try:
-            render(staging_root)
-            commit_create(staging_root, destination)
-        except BaseException as error:
+        if _entry_exists(destination.name, parent_fd):
+            raise ScafValidationError(f"Destination '{destination}' already exists.")
+        while True:
+            name = f".{destination.name}.scaf-{secrets.token_urlsafe(6)}"
             try:
-                _remove_staging(staging_root, expected)
-            except (OSError, RecursionError) as cleanup_error:
-                note = (
-                    f"Cannot remove staging directory '{staging_root}': {cleanup_error}"
-                )
-                if not hasattr(error, "add_note"):  # Python 3.10
-                    raise error from ScafTransactionError(note)
-                error.add_note(note)
-            raise
+                os.mkdir(name, 0o700, dir_fd=parent_fd)
+            except FileExistsError:
+                continue
+            break
+        # The brief mkdir-to-open window is accepted: protection against a
+        # same-user adversary racing entries inside the pinned parent is out of scope.
+        staging_fd = os.open(name, _DIRECTORY_FLAGS, dir_fd=parent_fd)
+        try:
+            # Keep the inode alive so replacing the directory cannot recycle its identity.
+            expected = os.fstat(staging_fd)
+            staging_root = parent / name
+            try:
+                render(staging_root)
+                commit_create(staging_root, destination, parent_fd=parent_fd)
+            except BaseException as error:
+                try:
+                    _remove_staging(name, parent_fd, expected)
+                except (OSError, RecursionError) as cleanup_error:
+                    note = f"Cannot remove staging directory '{staging_root}': {cleanup_error}"
+                    if not hasattr(error, "add_note"):  # Python 3.10
+                        raise error from ScafTransactionError(note)
+                    error.add_note(note)
+                raise
+        finally:
+            os.close(staging_fd)
     finally:
-        os.close(staging_fd)
+        os.close(parent_fd)

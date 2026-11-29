@@ -12,8 +12,14 @@ _RENAME_EXCL = 4  # macOS
 _UNSUPPORTED = {errno.EINVAL, errno.ENOSYS, errno.ENOTSUP, errno.EOPNOTSUPP}
 
 
-def rename_directory_noreplace(source: Path, destination: Path) -> None:
-    """Commit a staged directory without replacing even an empty destination."""
+def rename_directory_noreplace(
+    source: Path, destination: Path, *, parent_fd: int | None = None
+) -> None:
+    """Commit a directory without replacing even an empty destination.
+
+    With a shared parent fd, only the basenames are used. The source path
+    must name the resolved parent for the macOS path-only exclusive primitive.
+    """
     unsupported = (
         f"Destination filesystem does not support exclusive directory rename for '{destination}'. "
         "Select a local filesystem that supports no-replace rename."
@@ -30,7 +36,14 @@ def rename_directory_noreplace(source: Path, destination: Path) -> None:
     try:
         libc = ctypes.CDLL(None, use_errno=True)
         if sys.platform == "linux":
-            rename = libc.renameat2
+            rename_at = libc.renameat2
+        elif parent_fd is not None:
+            rename_at = getattr(libc, "renameatx_np", None)
+        else:
+            rename_at = None
+
+        if rename_at is not None:
+            rename = rename_at
             rename.argtypes = [
                 ctypes.c_int,
                 ctypes.c_char_p,
@@ -38,8 +51,14 @@ def rename_directory_noreplace(source: Path, destination: Path) -> None:
                 ctypes.c_char_p,
                 ctypes.c_uint,
             ]
-            args = (_AT_FDCWD, src, _AT_FDCWD, dst, _RENAME_NOREPLACE)
+            fd = _AT_FDCWD if parent_fd is None else parent_fd
+            if parent_fd is not None:
+                src, dst = os.fsencode(source.name), os.fsencode(destination.name)
+            flag = _RENAME_NOREPLACE if sys.platform == "linux" else _RENAME_EXCL
+            args = (fd, src, fd, dst, flag)
         else:
+            if parent_fd is not None:
+                dst = os.fsencode(source.with_name(destination.name))
             rename = libc.renamex_np
             rename.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_uint]
             args = (src, dst, _RENAME_EXCL)

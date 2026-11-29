@@ -2,6 +2,7 @@ import ctypes
 import errno
 import os
 import stat
+import sys
 from types import SimpleNamespace
 
 import pytest
@@ -43,11 +44,11 @@ def test_candidate_is_complete_in_a_sibling_before_one_rename(tmp_path, monkeypa
         _render(root)
         assert not destination.exists()
 
-    def check_commit(source, target):
+    def check_commit(source, target, **kwargs):
         assert not destination.exists()
         assert (source / ".scaf/state.json").is_file()
         assert (source / "bin/tool").is_file()
-        real_rename(source, target)
+        real_rename(source, target, **kwargs)
         renamed.append(source)
 
     monkeypatch.setattr(staging, "rename_directory_noreplace", check_commit)
@@ -203,6 +204,42 @@ def test_cleanup_stays_under_resolved_parent_when_alias_is_retargeted(tmp_path):
     assert list(parent.iterdir()) == []
 
 
+def test_commit_stays_under_resolved_parent_when_alias_is_retargeted(tmp_path):
+    parent = tmp_path / "parent"
+    parent.mkdir()
+    other = tmp_path / "other"
+    other.mkdir()
+    alias = tmp_path / "alias"
+    alias.symlink_to(parent, target_is_directory=True)
+
+    def render(root):
+        _render(root)
+        alias.unlink()
+        alias.symlink_to(other, target_is_directory=True)
+
+    staging.stage_create(alias / "project", render)
+    assert list(other.iterdir()) == [], "Commit followed the retargeted alias"
+    assert list(parent.iterdir()) == [parent / "project"]
+    assert (parent / "project/bin/tool").read_bytes() == b"\x00\xff\r\n"
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="requires renameat2")
+def test_linux_commit_stays_under_pinned_parent_after_rename(tmp_path):
+    parent = tmp_path / "parent"
+    parent.mkdir()
+    moved = tmp_path / "moved"
+
+    def render(root):
+        _render(root)
+        parent.rename(moved)
+        parent.mkdir()
+
+    staging.stage_create(parent / "project", render)
+    assert list(parent.iterdir()) == []
+    assert list(moved.iterdir()) == [moved / "project"]
+    assert (moved / "project/bin/tool").read_bytes() == b"\x00\xff\r\n"
+
+
 def test_state_error_removes_staging(tmp_path):
     destination = tmp_path / "project"
 
@@ -223,7 +260,7 @@ def test_commit_rechecks_destination_after_candidate_is_complete(tmp_path, monke
         _render(root)
         destination.mkdir()
 
-    def never_rename(*args):
+    def never_rename(*args, **kwargs):
         pytest.fail("Destination should be rechecked after staging")
 
     monkeypatch.setattr(staging, "rename_directory_noreplace", never_rename)
@@ -239,9 +276,9 @@ def test_atomic_rename_does_not_replace_empty_directory_created_after_recheck(
     destination = tmp_path / "project"
     real_rename = staging.rename_directory_noreplace
 
-    def create_competing_directory(source, target):
+    def create_competing_directory(source, target, **kwargs):
         target.mkdir()
-        real_rename(source, target)
+        real_rename(source, target, **kwargs)
 
     monkeypatch.setattr(
         staging, "rename_directory_noreplace", create_competing_directory
@@ -262,9 +299,11 @@ def test_linux_rename_error_removes_candidate_without_fallback(
     staging_prefix = str(tmp_path.resolve() / ".project.scaf-")
 
     def renameat2(source_fd, source, destination_fd, target, flags):
-        assert (source_fd, destination_fd, flags) == (-100, -100, 1)
-        assert os.fsdecode(source).startswith(staging_prefix)
-        assert target == os.fsencode(destination)
+        assert source_fd == destination_fd
+        assert os.path.samestat(os.fstat(source_fd), tmp_path.stat())
+        assert flags == 1
+        assert os.fsdecode(source).startswith(".project.scaf-")
+        assert target == b"project"
         ctypes.set_errno(code)
         return -1
 
@@ -320,6 +359,45 @@ def test_macos_dispatch_passes_exclusive_flag_and_translates_errno(
             atomic_fs.rename_directory_noreplace(source, destination)
         assert source.is_dir()
         assert not destination.exists()
+
+
+@pytest.mark.parametrize("has_fd_rename", [True, False])
+def test_macos_staging_uses_exclusive_rename_under_resolved_parent(
+    tmp_path, monkeypatch, has_fd_rename
+):
+    parent = (tmp_path / "parent").resolve()
+    parent.mkdir()
+    other = tmp_path / "other"
+    other.mkdir()
+    alias = tmp_path / "alias"
+    alias.symlink_to(parent, target_is_directory=True)
+
+    def render(root):
+        _render(root)
+        alias.unlink()
+        alias.symlink_to(other, target_is_directory=True)
+
+    def renameatx_np(src_fd, src, dst_fd, dst, flags):
+        assert flags == 4
+        os.rename(src, dst, src_dir_fd=src_fd, dst_dir_fd=dst_fd)
+        return 0
+
+    def renamex_np(src, dst, flags):
+        assert flags == 4
+        assert os.fsdecode(dst) == str(parent / "project")
+        os.rename(src, dst)
+        return 0
+
+    libc = (
+        SimpleNamespace(renameatx_np=renameatx_np)
+        if has_fd_rename
+        else SimpleNamespace(renamex_np=renamex_np)
+    )
+    monkeypatch.setattr(atomic_fs, "sys", SimpleNamespace(platform="darwin"))
+    monkeypatch.setattr(atomic_fs.ctypes, "CDLL", lambda *args, **kwargs: libc)
+    staging.stage_create(alias / "project", render)
+    assert list(other.iterdir()) == []
+    assert (parent / "project/bin/tool").read_bytes() == b"\x00\xff\r\n"
 
 
 def test_rename_rejects_nul_without_truncating_destination(tmp_path):
