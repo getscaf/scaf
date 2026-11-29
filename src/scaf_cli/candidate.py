@@ -88,7 +88,7 @@ class ComposeCandidate:
     state: ProjectState
 
 
-def _require_parent_config(root: Path) -> None:
+def require_parent_config(root: Path) -> None:
     config = inspect_managed_path(root, "copier.yaml")
     if config.kind != "regular":
         raise ScafValidationError("A Compose parent must have a root copier.yaml file.")
@@ -106,9 +106,7 @@ def _single_dispatch(
     worker: Worker | None = None,
 ) -> DispatchResult:
     if fallback is None:
-        raise ScafValidationError(
-            "Preview needs a Compose parent with a root scaf.yaml."
-        )
+        raise ScafValidationError("A Compose parent with a root scaf.yaml is required.")
     return DispatchResult("single", source, root, worker)
 
 
@@ -213,12 +211,13 @@ def resolve_dispatch(
         raise ScafValidationError(
             "A Compose parent's scaf.yaml must be a regular file."
         )
-    _require_parent_config(source.root)
+    require_parent_config(source.root)
     return DispatchResult("compose", source, source.root, None)
 
 
-def _resolve_child(request: CandidateRequest, spec: DependencySpec) -> ResolvedSource:
-    parent = request.parent
+def resolve_child(
+    workspace: ResolutionWorkspace, parent: ResolvedSource, spec: DependencySpec
+) -> ResolvedSource:
     child_locator = normalize_copier_git_locator(spec.repo)
     parent_is_remote = _is_remote(parent.resolved_locator)
     if (
@@ -231,7 +230,7 @@ def _resolve_child(request: CandidateRequest, spec: DependencySpec) -> ResolvedS
             "use a Git URL or an absolute path with a remote Compose parent."
         )
     base = parent.root if parent_is_remote else Path(parent.resolved_locator)
-    source = request.workspace.resolve(spec.repo, spec.ref, base)
+    source = workspace.resolve(spec.repo, spec.ref, base)
     if _has_manifest(source.root):
         raise ScafValidationError(
             f"Child {spec.name!r} contains scaf.yaml; Compose must be flat."
@@ -244,7 +243,7 @@ def resolve_composition(request: CandidateRequest) -> CompositionAnalysis:
     parent = request.parent
     manifest = load_manifest(parent.root, __version__)
     # Update can enter the pipeline with an already resolved source.
-    _require_parent_config(parent.root)
+    require_parent_config(parent.root)
     selections = []
     inputs = request.answers
     with parent_questions(
@@ -258,7 +257,7 @@ def resolve_composition(request: CandidateRequest) -> CompositionAnalysis:
             "parent": storable_answers(questions.answers, questions.secret_questions)
         }
         for spec in manifest.dependencies:
-            source = _resolve_child(request, spec)
+            source = resolve_child(request.workspace, parent, spec)
             supplied = evaluate_answer_mapping(
                 spec.name, spec.answers, questions.answers, questions.environment
             )

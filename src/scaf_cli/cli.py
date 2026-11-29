@@ -7,6 +7,8 @@ from pathlib import Path
 
 from .create import CreateOptions, create_project
 from .errors import ScafError
+from .reports import format_validation
+from .validate import validate_parent
 from .version import __version__
 
 
@@ -27,6 +29,9 @@ def build_parser() -> argparse.ArgumentParser:
 
     validate = commands.add_parser("validate")
     validate.add_argument("parent_repo_or_path")
+    validate.add_argument(
+        "--offline", action="store_true", help="Check local files only"
+    )
 
     commands.add_parser("update")
     commands.add_parser("status")
@@ -51,6 +56,9 @@ def main(argv: Sequence[str] | None = None) -> int:
                 ),
                 Path.cwd(),
             )
+        elif args.command == "validate":
+            report = validate_parent(args.parent_repo_or_path, args.offline, Path.cwd())
+            print(format_validation(report))
     except ScafError as error:
         print(f"{type(error).__name__}: {error}", file=sys.stderr)
         return 2

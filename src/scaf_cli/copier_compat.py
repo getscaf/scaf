@@ -290,17 +290,50 @@ class Copier81Compatibility:
                 worker.cleanup_on_error = cleanup_on_error
                 worker._ask = ask
 
+    @property
+    def _owner(self) -> str:
+        return "Parent" if self._child_name is None else f"Child {self._child_name!r}"
+
+    def _validate_question_checkout(self, worker: Worker) -> None:
+        # The config and the Jinja loader can read files above _subdirectory.
+        try:
+            _validate_checkout(self.template_snapshot(worker))
+        except ScafValidationError as error:
+            raise ScafValidationError(f"{self._owner}: {error}") from error
+
+    def _validate_answer_keys(
+        self, supplied: Mapping[str, object], questions: Mapping[str, object]
+    ) -> None:
+        unknown = supplied.keys() - questions.keys()
+        if unknown:
+            names = ", ".join(repr(name) for name in sorted(unknown))
+            raise ScafValidationError(f"{self._owner} has unknown questions: {names}")
+
+    def validate_questions(self, worker: Worker) -> None:
+        """Load Copier's declarations and extensions without evaluating answers."""
+        self._validate_question_checkout(worker)
+        try:
+            worker._check_unsafe("copy")
+            questions = worker.template.questions_data
+            self.answer_environment(worker)
+        except (
+            ValueError,
+            TypeError,
+            OSError,
+            yaml.YAMLError,
+            RecursionError,
+        ) as error:
+            raise ScafTemplateError(
+                f"{self._owner}: invalid Copier config: {error}"
+            ) from error
+        self._validate_answer_keys(worker.data, questions)
+
     def collect_answers(
         self, worker: Worker, *, resolved: bool = False, parent_render: bool = False
     ) -> Mapping[str, object]:
         """Validate answers; on render replay, keep non-question context data."""
         self.require_supported_version()
-        owner = "Parent" if self._child_name is None else f"Child {self._child_name!r}"
-        # The config and the Jinja loader can read files above _subdirectory.
-        try:
-            _validate_checkout(self.template_snapshot(worker))
-        except ScafValidationError as error:
-            raise ScafValidationError(f"{owner}: {error}") from error
+        self._validate_question_checkout(worker)
         if parent_render:
             if worker.template.subdirectory != "template":
                 raise ScafValidationError("Parent _subdirectory must be 'template'.")
@@ -316,10 +349,8 @@ class Copier81Compatibility:
             _configure_parent_environment(worker.jinja_env, worker.data.get("scaf"))
         worker._check_unsafe("copy")
         questions = worker.template.questions_data
-        unknown = worker.data.keys() - questions.keys()
-        if unknown and not (self._ignore_removed or resolved):
-            names = ", ".join(repr(name) for name in sorted(unknown))
-            raise ScafValidationError(f"{owner} has unknown questions: {names}")
+        if not (self._ignore_removed or resolved):
+            self._validate_answer_keys(worker.data, questions)
 
         # Mirror Copier 8.1.0 Worker._ask(), with question-specific errors and
         # with update requiring template defaults for secret parent questions.
@@ -344,7 +375,7 @@ class Copier81Compatibility:
         )
         environment = worker.jinja_env
         for name, details in questions.items():
-            label = f"{owner} answer {name!r}"
+            label = f"{self._owner} answer {name!r}"
             try:
                 question = Question(
                     answers=answers, jinja_env=environment, var_name=name, **details

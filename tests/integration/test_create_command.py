@@ -444,7 +444,7 @@ def test_candidate_analysis_and_assembly_do_not_touch_destination(parent, tmp_pa
         assert candidate.files["name"].content == b"output"
 
 
-def test_preview_dispatch_requires_compose_parent(tmp_path):
+def test_dispatch_without_fallback_requires_compose_parent(tmp_path):
     from scaf_cli.candidate import resolve_dispatch
     from scaf_cli.errors import ScafValidationError
     from scaf_cli.sources import ResolutionWorkspace
@@ -452,7 +452,7 @@ def test_preview_dispatch_requires_compose_parent(tmp_path):
     source = tmp_path / "single"
     source.mkdir()
     with ResolutionWorkspace(tmp_path / "sources") as workspace:
-        with pytest.raises(ScafValidationError, match="[Pp]review.*Compose parent"):
+        with pytest.raises(ScafValidationError, match="Compose parent.*scaf.yaml"):
             resolve_dispatch(workspace, str(source), None, tmp_path, None)
 
 

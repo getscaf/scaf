@@ -47,6 +47,20 @@ def _question_worker(
         yield worker
 
 
+def validate_questions(
+    source: ResolvedSource,
+    supplied: Mapping[str, object],
+    *,
+    child_name: str | None = None,
+) -> None:
+    """Load trusted Copier questions and check supplied keys without collecting answers."""
+    adapter = Copier81Compatibility(child_name=child_name)
+    with _question_worker(
+        adapter, source, supplied, defaults=True, quiet=True
+    ) as worker:
+        adapter.validate_questions(worker)
+
+
 @contextmanager
 def parent_questions(
     source: ResolvedSource,
