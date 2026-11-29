@@ -10,9 +10,12 @@ from support.copier_templates import create_copier_template
 from support.git_repositories import git
 
 from scaf_cli.copier_compat import DeferredTask
-from scaf_cli.copier_render import render_parent
+from scaf_cli.copier_render import render_child, render_parent
 from scaf_cli.errors import ScafTemplateError, ScafValidationError
+from scaf_cli.manifest import DependencySpec
+from scaf_cli.parent_context import build_parent_context
 from scaf_cli.parent_tasks import run_parent_tasks
+from scaf_cli.paths import RootGlob
 from scaf_cli.sources import ResolutionWorkspace
 
 pytestmark = pytest.mark.filterwarnings(
@@ -51,6 +54,66 @@ def test_parent_renders_only_template_with_final_folder_name_and_flat_answers(
     assert list(result.files) == ["README.md"]
     assert result.files["README.md"].text == 'my-app "1" README.md'
     assert result.deferred_tasks == ()
+
+
+def test_parent_copy_root_stays_literal_under_custom_jinja_delimiters(parent_template):
+    source = parent_template(
+        {"_envops": {"comment_start_string": "tem", "comment_end_string": "plate"}},
+        {
+            "secret.txt": "outside template",
+            "template/README.md.jinja": "{{ _folder_name }}",
+        },
+    )
+    result = render(source)
+    assert list(result.files) == ["README.md"]
+    assert result.files["README.md"].text == "my-app"
+
+
+@pytest.mark.parametrize("expression", ["text['items']", "text.items"])
+def test_parent_context_dict_methods_do_not_mask_missing_text_keys(
+    parent_template, expression
+):
+    source = parent_template(
+        {}, {"template/file.jinja": "{{ scaf.children.python." + expression + " }}"}
+    )
+    with pytest.raises(ScafTemplateError, match=r"template/file\.jinja.*items"):
+        render(source, context={"scaf": {"children": {"python": {"text": {}}}}})
+
+
+def test_parent_context_file_named_items_is_readable(parent_template, copier_template):
+    child = copier_template({}, {"items": "actual file"})
+    spec = DependencySpec(
+        name="python",
+        repo=child.locator,
+        ref=None,
+        answers={},
+        exclude=(),
+        suppress=(),
+        context=(RootGlob.parse("items", "context"),),
+    )
+    context = build_parent_context([render_child("python", child, spec, {})], [])
+    source = parent_template(
+        {},
+        {
+            "template/file.jinja": "{{ scaf.children.python.text['items'] }} / {{ scaf.children.python.text.items }}"
+        },
+    )
+    result = render(source, context=context)
+    assert result.files["file"].text == "actual file / actual file"
+
+
+@pytest.mark.parametrize("config", [{}, {"_answers_file": "native-answers.yml"}])
+def test_parent_omits_copier_answers_output(parent_template, config):
+    source = parent_template(
+        {"label": "default", **config},
+        {
+            "template/{{ _copier_conf.answers_file }}.jinja": "{{ _copier_answers | to_json }}",
+            "template/README.md.jinja": "{{ label }}",
+        },
+    )
+    result = render(source, {"label": "supplied"})
+    assert list(result.files) == ["README.md"]
+    assert result.files["README.md"].text == "supplied"
 
 
 @pytest.mark.parametrize("config", [{}, {"_subdirectory": "other"}])

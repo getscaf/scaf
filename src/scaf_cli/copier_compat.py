@@ -68,6 +68,44 @@ def _validate_copy_root(checkout: Path, copy_root: Path) -> None:
             raise ScafValidationError(f"Invalid template subdirectory '{relative}'.")
 
 
+class _ScafNamespace(dict):
+    """A context mapping whose template lookups must never expose dict methods."""
+
+
+def _scaf_namespace(value: object) -> object:
+    if isinstance(value, Mapping):
+        return _ScafNamespace(
+            {key: _scaf_namespace(item) for key, item in value.items()}
+        )
+    return value
+
+
+def _configure_parent_environment(environment: Environment) -> None:
+    environment.undefined = StrictUndefined
+    register_builtin_filters(environment)
+    getitem = environment.getitem
+    getattr = environment.getattr
+
+    def namespace_item(obj, key):
+        try:
+            return obj[key]
+        except (KeyError, TypeError):
+            return environment.undefined(obj=obj, name=key)
+
+    def parent_getitem(obj, key):
+        if isinstance(obj, _ScafNamespace):
+            return namespace_item(obj, key)
+        return getitem(obj, key)
+
+    def parent_getattr(obj, key):
+        if isinstance(obj, _ScafNamespace):
+            return namespace_item(obj, key)
+        return getattr(obj, key)
+
+    environment.getitem = parent_getitem
+    environment.getattr = parent_getattr
+
+
 def _parent_render_paths(worker: Worker, copy_root: Path) -> dict[Path, Path]:
     """Map eligible paths before content rendering, without Copier's sibling precedence."""
     suffix = worker.template.templates_suffix
@@ -137,16 +175,22 @@ class Copier81Compatibility:
             _validate_checkout(worker.template.local_abspath)
         except ScafValidationError as error:
             raise ScafValidationError(f"{owner}: {error}") from error
+        data = worker.data
         if parent_render:
             if worker.template.subdirectory != "template":
                 raise ScafValidationError("Parent _subdirectory must be 'template'.")
             checkout = worker.template.local_abspath
-            _validate_copy_root(checkout, checkout / "template")
-            worker.jinja_env.undefined = StrictUndefined
-            register_builtin_filters(worker.jinja_env)
+            copy_root = checkout / "template"
+            _validate_copy_root(checkout, copy_root)
+            # Pin the cached property: even the per-file hooks consult it, and
+            # custom Jinja delimiters can turn the literal setting into markup.
+            worker.template_copy_root = copy_root
+            _configure_parent_environment(worker.jinja_env)
+            if "scaf" in data:
+                data = {**data, "scaf": _scaf_namespace(data["scaf"])}
         worker._check_unsafe("copy")
         questions = worker.template.questions_data
-        unknown = worker.data.keys() - questions.keys()
+        unknown = data.keys() - questions.keys()
         if unknown and not (self._ignore_removed or resolved):
             names = ", ".join(repr(name) for name in sorted(unknown))
             raise ScafValidationError(f"{owner} has unknown questions: {names}")
@@ -162,7 +206,7 @@ class Copier81Compatibility:
             },
             init={
                 key: value
-                for key, value in worker.data.items()
+                for key, value in data.items()
                 if (key in questions or resolved) and key not in secret_defaults
             },
             last={

@@ -14,7 +14,17 @@ from .manifest import DependencySpec
 from .paths import normalize_relative_path
 from .sources import ResolvedSource
 
-_INTERNAL_ANSWERS = ".scaf-child-answers.yml"
+_CHILD_ANSWERS = ".scaf-child-answers.yml"
+_PARENT_ANSWERS = ".scaf-parent-answers.yml"
+
+
+def _remove_answers_artifacts(root: Path, internal_name: str) -> None:
+    for path in (internal_name, ".copier-answers.yml"):
+        facts = inspect_managed_path(root, path)
+        if facts.kind == "regular":
+            facts.path.unlink()
+        elif facts.kind != "missing":
+            raise ScafValidationError(f"Invalid rendered path '{path}': {facts.kind}.")
 
 
 @dataclass(frozen=True)
@@ -70,6 +80,7 @@ def render_parent(
                     src_path=str(source.root),
                     vcs_ref=source.commit,
                     dst_path=root,
+                    answers_file=Path(_PARENT_ANSWERS),
                     data={**parent_answers, "scaf": scaf_context["scaf"]},
                     defaults=True,
                     unsafe=True,
@@ -79,6 +90,7 @@ def render_parent(
                 checkout = worker.template.local_abspath
                 adapter.render_without_tasks(worker, parent=True)
                 tasks = adapter.finalize_tasks(worker)
+            _remove_answers_artifacts(root, _PARENT_ANSWERS)
             return ParentRender(collect_files(root), tasks)
         except Exception as error:
             if isinstance(error, ScafError) and not isinstance(
@@ -109,7 +121,7 @@ def render_child(
                     src_path=str(source.root),
                     vcs_ref=source.commit,
                     dst_path=root,
-                    answers_file=Path(_INTERNAL_ANSWERS),
+                    answers_file=Path(_CHILD_ANSWERS),
                     data=dict(answers),
                     defaults=True,
                     unsafe=True,
@@ -128,14 +140,7 @@ def render_child(
             raise ScafTemplateError(f"Child {name!r} render failed: {error}") from error
 
         try:
-            for path in (_INTERNAL_ANSWERS, ".copier-answers.yml"):
-                facts = inspect_managed_path(root, path)
-                if facts.kind == "regular":
-                    facts.path.unlink()
-                elif facts.kind != "missing":
-                    raise ScafValidationError(
-                        f"Invalid rendered path '{path}': {facts.kind}."
-                    )
+            _remove_answers_artifacts(root, _CHILD_ANSWERS)
             rendered = collect_files(root)
         except ScafValidationError as error:
             raise ScafValidationError(f"Child {name!r}: {error}") from error

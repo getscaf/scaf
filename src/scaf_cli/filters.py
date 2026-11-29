@@ -5,19 +5,34 @@ from jinja2 import Environment
 from .errors import ScafTemplateError
 
 _ATX_HEADING = re.compile(r"^ {0,3}(#{1,6})(?:[ \t]+|$)")
+_FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
 
 
 def section(content: str, heading: str, required: bool = True) -> str:
     lines = content.splitlines(keepends=True)
-    for start, line in enumerate(lines):
-        match = _ATX_HEADING.match(line.rstrip("\r\n"))
-        if match and line.strip() == heading.strip():
+    fence = ""
+    start = None
+    level = 0
+    for index, line in enumerate(lines):
+        line = line.rstrip("\r\n")
+        marker = _FENCE.match(line)
+        if fence:
+            if marker and marker[1].startswith(fence) and not marker[2].strip(" \t"):
+                fence = ""
+            continue
+        if marker and (marker[1][0] == "~" or "`" not in marker[2]):
+            fence = marker[1]
+            continue
+        match = _ATX_HEADING.match(line)
+        if not match:
+            continue
+        if start is not None and len(match[1]) <= level:
+            return "".join(lines[start:index]).strip()
+        if start is None and line.strip() == heading.strip():
+            start = index + 1
             level = len(match[1])
-            for end in range(start + 1, len(lines)):
-                other = _ATX_HEADING.match(lines[end].rstrip("\r\n"))
-                if other and len(other[1]) <= level:
-                    return "".join(lines[start + 1 : end]).strip()
-            return "".join(lines[start + 1 :]).strip()
+    if start is not None:
+        return "".join(lines[start:]).strip()
     if required:
         raise ScafTemplateError(
             f"Heading {heading!r} was not found; use required=False if optional."
@@ -45,7 +60,7 @@ def between(
 def _matching_lines(content: str, pattern: str, keep_matches: bool) -> str:
     try:
         regex = re.compile(pattern)
-    except re.error as error:
+    except (re.error, OverflowError) as error:
         raise ScafTemplateError(
             f"Invalid regular expression {pattern!r}: {error}"
         ) from error

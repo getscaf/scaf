@@ -23,6 +23,14 @@ def test_section_includes_nested_headings_and_stops_at_boundary(filters, boundar
     )
 
 
+@pytest.mark.parametrize("fence", ["```", "~~~"])
+def test_section_ignores_fenced_headings_before_and_inside_section(filters, fence):
+    intro = f"{fence}markdown\n## Build\nnot the section\n{fence}\n"
+    body = f"Run make.\n{fence}markdown\n## literal\n{fence}\nKeep this."
+    content = f"{intro}## Build\n{body}\n## Install\nIgnore this."
+    assert filters["section"](content, "## Build") == body
+
+
 def test_between_excludes_markers(filters):
     assert filters["between"](
         "pre<open> included </close>post", "<open>", "</close>"
@@ -52,9 +60,10 @@ def test_line_filters_preserve_order_and_endings(filters):
 
 
 @pytest.mark.parametrize("name", ["lines_matching", "lines_removing"])
-def test_invalid_regex_is_a_template_error(filters, name):
+@pytest.mark.parametrize("pattern", ["[", "x{999999999999999999999}"])
+def test_invalid_regex_is_a_template_error(filters, name, pattern):
     with pytest.raises(ScafTemplateError, match="regular expression"):
-        filters[name]("", "[")
+        filters[name]("", pattern)
 
 
 def test_dedupe_keeps_first_line_and_its_original_ending(filters):
