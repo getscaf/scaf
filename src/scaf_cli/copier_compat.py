@@ -336,13 +336,15 @@ class _AnswerQuestion(Question):
                 return
         raise ValueError("Invalid choice")
 
-    def validate_answer(self, answer: object) -> bool:
+    def validate_answer(
+        self, answer: object, *, ignore_parse_failure: bool = False
+    ) -> bool:
         try:
             parsed = self.parse_answer(answer)
         except _AuthoredAnswerMessage:
             raise
         except Exception:
-            return False
+            return ignore_parse_failure
         return self._validate_parsed_answer(parsed)
 
     def validate_stored_answer(self, value: object, expected: str) -> bool:
@@ -639,8 +641,13 @@ class Copier81Compatibility:
                         answer = supplied
                     else:
                         answer = question.parse_answer(supplied)
-                    # Copier's validator parses its input itself (e.g. JSON text).
-                    if not question.validate_answer(validation_input):
+                        if single:
+                            validation_input = answer
+                    # Copier's native _ask passes the cast answer to validation
+                    # and ignores a failed second parse (e.g. a decoded JSON string).
+                    if not question.validate_answer(
+                        validation_input, ignore_parse_failure=single
+                    ):
                         raise ValueError("Invalid answer")
                 elif worker.defaults or secret_default:
                     answer = question.get_default()

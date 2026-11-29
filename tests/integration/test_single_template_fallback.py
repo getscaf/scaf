@@ -60,6 +60,36 @@ def test_non_git_fallback_uses_trusted_copier_and_real_destination(
     assert "label: supplied" in (destination / ".copier-answers.yml").read_text()
 
 
+@pytest.mark.parametrize(
+    ("config", "supplied", "rendered"),
+    [
+        (
+            "type: yaml\n"
+            "  validator: '{% if enabled is not boolean %}Expected a boolean{% endif %}'\n",
+            '"true"',
+            "true",
+        ),
+        ("type: json\n", '"not raw JSON"', "not raw JSON"),
+    ],
+    ids=["quoted-yaml-boolean", "json-string"],
+)
+def test_single_template_validates_cast_supplied_answers(
+    tmp_path, config, supplied, rendered
+):
+    source = tmp_path / "template"
+    source.mkdir()
+    (source / "copier.yaml").write_text(f"enabled:\n  {config}")
+    (source / "value.jinja").write_text("{{ enabled }}")
+    answers = tmp_path / "answers.yml"
+    answers.write_text(f"enabled: '{supplied}'\n")
+    destination = tmp_path / "output"
+
+    assert (
+        create(source, destination, "--defaults", "--answers-file", str(answers)) == 0
+    )
+    assert (destination / "value").read_text() == rendered
+
+
 @pytest.fixture
 def copier_scratch(tmp_path, monkeypatch, isolate_git_config):
     scratch = tmp_path / "temporary"
