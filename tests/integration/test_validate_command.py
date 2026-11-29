@@ -5,6 +5,7 @@ import jinja2.environment
 import pytest
 import yaml
 from copier import Worker, vcs
+from copier.template import load_template_config
 from jinja2 import Template
 from support.copier_templates import create_copier_template
 from support.git_repositories import commit_files, create_tag
@@ -329,3 +330,55 @@ def test_validate_reports_non_string_question_name(
     error = capsys.readouterr().err
     assert error.startswith("ScafValidationError: ")
     assert "42" in error and "copier.yaml" in error and "Traceback" not in error
+
+
+def test_recursive_include_matches_copier_with_unrelated_file_symlink(tmp_path, capsys):
+    parent = make_parent(tmp_path / "parent", {})
+    fragments = parent / "fragments" / "nested"
+    fragments.mkdir(parents=True)
+    (fragments / "config.yaml").write_text("_subdirectory: template\n")
+    outside = tmp_path / "unrelated.txt"
+    outside.write_text("Not a config fragment.\n")
+    (fragments / "unrelated.txt").symlink_to(outside)
+    config = parent / "copier.yaml"
+    config.write_text("!include [fragments/**/*.yaml, true]\n")
+
+    assert load_template_config(config)["_subdirectory"] == "template"
+    assert main(["validate", str(parent), "--offline"]) == 0
+    assert capsys.readouterr().err == ""
+
+
+def test_recursive_directory_only_include_matches_copier(tmp_path, capsys):
+    parent = make_parent(tmp_path / "parent", {})
+    fragments = parent / "fragments" / "nested"
+    fragments.mkdir(parents=True)
+    (fragments / "config.yaml").write_text("_subdirectory: wrong\n")
+    config = parent / "copier.yaml"
+    config.write_text("_subdirectory: template\n---\n!include [fragments/**/, true]\n")
+
+    assert load_template_config(config)["_subdirectory"] == "template"
+    assert main(["validate", str(parent), "--offline"]) == 0
+    assert capsys.readouterr().err == ""
+
+
+@pytest.mark.parametrize("directory_symlink", [False, True])
+def test_recursive_include_still_rejects_external_directories_and_matches(
+    tmp_path, capsys, directory_symlink
+):
+    parent = make_parent(tmp_path / "parent", {})
+    fragments = parent / "fragments"
+    fragments.mkdir()
+    outside = tmp_path / "external"
+    outside.mkdir()
+    declarations = outside / "config.yaml"
+    declarations.write_text("_subdirectory: template\n")
+    if directory_symlink:
+        (fragments / "external").symlink_to(outside, target_is_directory=True)
+    else:
+        (fragments / "external.yaml").symlink_to(declarations)
+    (parent / "copier.yaml").write_text("!include [fragments/**/*.yaml, true]\n")
+
+    assert main(["validate", str(parent), "--offline"]) == 2
+    error = capsys.readouterr().err
+    assert error.startswith("ScafValidationError: ")
+    assert "fragments/**/*.yaml" in error and "is outside" in error

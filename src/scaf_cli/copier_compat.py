@@ -57,6 +57,7 @@ class _ConfinedInclude(YamlIncludeConstructor):
         message = f"Invalid !include {pathname!r} in {loader.name}:"
         if not isinstance(pathname, str):
             raise ScafValidationError(f"{message} expected a path string.")
+        directory_only = pathname.endswith((os.sep, os.altsep or os.sep))
         pattern = Path(pathname)
         if pattern.is_absolute() or PureWindowsPath(pathname).anchor:
             raise ScafValidationError(f"{message} use a path relative to {root}.")
@@ -73,21 +74,19 @@ class _ConfinedInclude(YamlIncludeConstructor):
         def matches(directory, parts, seen):
             # Check each directory before glob lists it. The real paths in
             # seen prevent recursive globbing through symlink loops.
-            resolved = confined(directory)
             if not parts:
-                if resolved.is_file():
-                    yield directory, resolved
+                if not directory_only and directory.is_file():
+                    yield directory, confined(directory)
                 return
-            if not resolved.is_dir():
+            if not directory.is_dir():
                 return
+            resolved = confined(directory)
             part, *tail = parts
             if part == "**" and recursive:
                 yield from matches(directory, tail, seen)
                 if resolved not in seen:
                     for name in iglob("*", root_dir=resolved):
-                        child = directory / name
-                        if confined(child).is_dir():
-                            yield from matches(child, parts, seen | {resolved})
+                        yield from matches(directory / name, parts, seen | {resolved})
             else:
                 names = (
                     iglob(part, root_dir=resolved)
@@ -114,7 +113,7 @@ class _ConfinedInclude(YamlIncludeConstructor):
         resolved = confined(path)
         if any(c in pathname for c in "*?["):
             parts = pattern.parts
-            if recursive and parts[-1] == "**":
+            if recursive and parts[-1] == "**" and not directory_only:
                 # A final ** includes files at every depth, not just directories.
                 parts = (*parts, "*")
             return [
@@ -123,7 +122,7 @@ class _ConfinedInclude(YamlIncludeConstructor):
             ]
         if not resolved.exists() and default is not self.__notfound_default__:
             return default
-        if not resolved.is_file():
+        if directory_only or not resolved.is_file():
             raise ScafValidationError(f"{message} {path} is not a regular file.")
         return read(path, resolved)
 
