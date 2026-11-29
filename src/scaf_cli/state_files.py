@@ -237,6 +237,26 @@ def _is_integer(value: object) -> bool:
     return isinstance(value, int) and not isinstance(value, bool)
 
 
+def _is_git_tag_name(name: str) -> bool:
+    # Check refs/tags/<name> without normalizing: the lock must record the
+    # exact Git spelling, even when the version parser accepts another spelling.
+    return (
+        name != "@"
+        and not name.startswith("-")
+        and not name.endswith(".")
+        and ".." not in name
+        and "@{" not in name
+        and not any(
+            char.isspace() or ord(char) < 32 or ord(char) == 127 or char in "~^:?*[\\"
+            for char in name
+        )
+        and all(
+            part and not part.startswith(".") and not part.endswith(".lock")
+            for part in name.split("/")
+        )
+    )
+
+
 def _validate_source(data: object, label: str, *, locked: bool = False) -> None:
     def nonempty(value: object) -> bool:
         return isinstance(value, str) and bool(value)
@@ -260,7 +280,9 @@ def _validate_source(data: object, label: str, *, locked: bool = False) -> None:
         if not nonempty(selected) or (
             kind == "omitted"
             and selected != "HEAD"
-            and release_tag_version(selected) is None
+            and (
+                not _is_git_tag_name(selected) or release_tag_version(selected) is None
+            )
         ):
             raise ScafValidationError(f"Invalid selected_ref in {label}")
         commit = data.get("commit")

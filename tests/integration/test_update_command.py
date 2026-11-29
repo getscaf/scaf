@@ -598,17 +598,26 @@ def test_invalid_state_errors_are_redacted_and_precede_resolution(
 
 
 @pytest.mark.parametrize("source", ["parent", "child"])
-@pytest.mark.parametrize("invalid_tag", ["PRIVATE_NOT_A_RELEASE", "v3.0.0rc1"])
+@pytest.mark.parametrize(
+    ("invalid_tag", "can_create_tag"),
+    [
+        ("PRIVATE_NOT_A_RELEASE", True),
+        ("v3.0.0rc1", True),
+        ("v1.0+private.lock", False),
+        (" v1.0+private ", False),
+    ],
+)
 def test_invalid_omitted_lock_tag_is_rejected_before_resolution(
-    tmp_path, monkeypatch, capsys, source, invalid_tag
+    tmp_path, monkeypatch, capsys, source, invalid_tag, can_create_tag
 ):
     child = create_copier_template(tmp_path / "child", {}, {"child.txt": "child"})
     parent = make_parent(
         tmp_path / "parent",
         manifest={"dependencies": [{"name": "tool", "repo": "../child"}]},
     )
-    repo = parent if source == "parent" else child
-    create_tag(repo, invalid_tag, git(repo, "rev-parse", "HEAD"))
+    if can_create_tag:
+        repo = parent if source == "parent" else child
+        create_tag(repo, invalid_tag, git(repo, "rev-parse", "HEAD"))
     project = create_project(parent, monkeypatch)
     lock_path = project / ".scaf/lock.yml"
     lock = yaml.safe_load(lock_path.read_text())
@@ -617,12 +626,12 @@ def test_invalid_omitted_lock_tag_is_rejected_before_resolution(
     record["selected_ref"] = invalid_tag
     lock_path.write_text(yaml.safe_dump(lock))
     before = snapshot(project)
-    monkeypatch.setattr(GitClient, "clone", fail_if_called)
+    monkeypatch.setattr(GitClient, "_run", fail_if_called)
 
     assert main(["update"]) == 2
     error = capsys.readouterr().err
     assert error.startswith("ScafValidationError:") and str(lock_path) in error
-    assert invalid_tag not in error
+    assert invalid_tag.strip() not in error
     assert snapshot(project) == before
 
 
