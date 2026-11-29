@@ -18,7 +18,7 @@ FULLSTACK = "https://github.com/sixfeetup/scaf-fullstack-template.git"
 LAMBDA = "https://github.com/sixfeetup/scaf-aws-lambda-app-template.git"
 
 # Pre-uv tags v20220826a through v1.26.2 (v20220826a lacks the file).
-# for tag in $(git tag); do git cat-file -e "$tag:scaf" 2>/dev/null &&
+# for tag in $(git tag --merged v1.26.2); do git cat-file -e "$tag:scaf" 2>/dev/null &&
 #   git show "$tag:scaf" | sha256sum; done | cut -d ' ' -f1 | sort -u
 _LEGACY_LAUNCHER_HASHES = frozenset(
     {
