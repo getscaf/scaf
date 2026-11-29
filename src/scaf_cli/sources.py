@@ -29,6 +29,17 @@ class ResolvedSource:
     commit: str
 
 
+@dataclass(frozen=True)
+class LockedSource:
+    # Children inherit a lock only on a repository match. For the parent,
+    # whose locator is not a user-settable update option, leave this unset.
+    repo: str | None
+    requested_ref: str | None
+    selector_kind: SelectorKind
+    selected_ref: str
+    commit: str
+
+
 def normalize_copier_git_locator(locator: str) -> str:
     locator = locator.removeprefix("git+")
     for shortcut, host in (("gh:", "github.com"), ("gl:", "gitlab.com")):
@@ -60,6 +71,20 @@ def _is_remote(locator: str) -> bool:
     return bool(colon and "/" not in prefix)
 
 
+def _repository_identity(locator: str) -> str:
+    locator = normalize_copier_git_locator(locator)
+    if not _is_remote(locator):
+        # Local locks already hold canonical paths. Moving a checkout changes
+        # its identity, even if it contains exactly the same Git history.
+        return locator
+    scheme, separator, address = locator.partition("://")
+    if separator:
+        authority, slash, path = address.partition("/")
+        return scheme + separator + authority.rsplit("@", 1)[-1] + slash + path
+    host, colon, path = locator.partition(":")
+    return host.rsplit("@", 1)[-1] + colon + path
+
+
 class ResolutionWorkspace:
     """Owns temporary source trees for the duration of the context."""
 
@@ -86,6 +111,7 @@ class ResolutionWorkspace:
         require_clean: bool = True,
         *,
         allow_sparse: bool = False,
+        locked: LockedSource | None = None,
     ) -> ResolvedSource:
         """Resolve against base, not cwd. For a child, pass the parent's original
         local repository root, not its temporary checkout. Dispatch canonicalizes
@@ -131,8 +157,26 @@ class ResolutionWorkspace:
                 if require_clean and not self._git.is_clean(path):
                     raise ScafResolveError("local Git working tree is dirty")
 
-            kind, selected_ref, commit = self._select(path, requested_ref, head, remote)
-            if not remote:
+            if (
+                locked is not None
+                and locked.repo is not None
+                and _repository_identity(locked.repo)
+                != _repository_identity(resolved_locator)
+            ):
+                locked = None
+            if locked is not None and not remote:
+                # Verify locked tags and select their successors in one clone,
+                # just as for remote sources, not against separate live refs.
+                path = self._clone(resolved_locator)
+            in_clone = remote or locked is not None
+            kind, selected_ref, commit = self._select(
+                path, requested_ref, None if in_clone else head, in_clone, locked=locked
+            )
+            if locked is not None:
+                self._require_locked_selection(
+                    locked, requested_ref, kind, selected_ref, commit
+                )
+            if not in_clone:
                 path = self._clone(resolved_locator)
             self._git.checkout(path, commit)
         except (ScafResolveError, OSError, ValueError, RuntimeError) as error:
@@ -149,18 +193,53 @@ class ResolutionWorkspace:
         locator = source.resolved_locator
         path = source.root if _is_remote(locator) else Path(locator)
         try:
-            if selected_ref not in self._git.list_refs(path, "refs/tags"):
-                raise ScafResolveError("tag is missing")
-            actual = self._git.resolve_commit(path, f"refs/tags/{selected_ref}")
+            self._verify_tag(
+                path, self._git.list_refs(path, "refs/tags"), selected_ref, commit
+            )
         except ScafResolveError as error:
             raise ScafResolveError(
-                f"Cannot verify locked tag {selected_ref!r} for {locator!r}: {error}"
+                f"Cannot verify locked tag for {locator!r}: {error}"
             ) from error
+
+    def _verify_tag(
+        self, path: Path, tags: Mapping[str, str], selected_ref: str, commit: str
+    ) -> None:
+        if selected_ref not in tags:
+            raise ScafResolveError(f"Locked tag {selected_ref!r} is missing")
+        actual = self._git.resolve_commit(path, f"refs/tags/{selected_ref}")
         if actual != commit:
             raise ScafResolveError(
-                f"Locked tag {selected_ref!r} for {locator!r} moved "
-                f"from {commit} to {actual}"
+                f"Locked tag {selected_ref!r} moved from {commit} to {actual}"
             )
+
+    @staticmethod
+    def _require_locked_selection(
+        locked: LockedSource,
+        requested_ref: str | None,
+        kind: SelectorKind,
+        selected_ref: str,
+        commit: str,
+    ) -> None:
+        if requested_ref == locked.requested_ref:
+            if kind != locked.selector_kind:
+                raise ScafResolveError(
+                    f"Locked ref {requested_ref!r} no longer resolves as a {locked.selector_kind}"
+                )
+            if kind == "commit" and commit != locked.commit:
+                raise ScafResolveError(
+                    f"Locked commit selector {requested_ref!r} changed"
+                )
+        previous_is_tag = locked.selector_kind == "tag" or (
+            locked.selector_kind == "omitted" and locked.selected_ref != "HEAD"
+        )
+        selected_is_tag = kind == "tag" or (
+            kind == "omitted" and selected_ref != "HEAD"
+        )
+        if previous_is_tag and selected_is_tag and selected_ref == locked.selected_ref:
+            if commit != locked.commit:
+                raise ScafResolveError(
+                    f"Locked tag {selected_ref!r} moved from {locked.commit} to {commit}"
+                )
 
     def _clone(self, locator: str) -> Path:
         path = Path(self.enter_context(TemporaryDirectory(dir=self.root)))
@@ -168,18 +247,36 @@ class ResolutionWorkspace:
         return path
 
     def _select(
-        self, path: Path, ref: str | None, head: str | None, remote: bool
+        self,
+        path: Path,
+        ref: str | None,
+        head: str | None,
+        in_clone: bool,
+        *,
+        locked: LockedSource | None = None,
     ) -> tuple[SelectorKind, str, str]:
         if ref == "HEAD":
             return "branch", "HEAD", head or self._git.head(path)
         tags = self._git.list_refs(path, "refs/tags")
         if ref is None:
+            if (
+                locked is not None
+                and locked.requested_ref is None
+                and locked.selected_ref != "HEAD"
+            ):
+                self._verify_tag(path, tags, locked.selected_ref, locked.commit)
+            else:
+                locked = None
             tag = highest_release_tag(tags)
+            if locked is not None and (
+                tag is None or Version(tag) <= Version(locked.selected_ref)
+            ):
+                return "omitted", locked.selected_ref, locked.commit
             if tag is None:
                 return "omitted", "HEAD", head or self._git.head(path)
             return "omitted", tag, self._git.resolve_commit(path, f"refs/tags/{tag}")
 
-        branch_namespace = REMOTE_HEADS if remote else "refs/heads"
+        branch_namespace = REMOTE_HEADS if in_clone else "refs/heads"
         branches = self._git.list_refs(path, branch_namespace)
         if ref.startswith("refs/heads/"):
             name = ref.removeprefix("refs/heads/")

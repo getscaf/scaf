@@ -18,6 +18,7 @@ from .manifest import ComposeManifest, DependencySpec, RenderRule, load_manifest
 from .ownership import OwnershipAnalysis, analyze_ownership, require_ownership_map
 from .parent_context import build_parent_context
 from .sources import (
+    LockedSource,
     ResolutionWorkspace,
     ResolvedSource,
     _is_remote,
@@ -141,6 +142,8 @@ def resolve_dispatch(
     vcs_ref: str | None,
     invocation_dir: Path,
     fallback: FallbackRequest | None,
+    *,
+    locked: LockedSource | None = None,
 ) -> DispatchResult:
     """Dispatch from a stable tree, retaining the single local HEAD worker if needed."""
     _contain_copier_clones(workspace)
@@ -158,7 +161,7 @@ def resolve_dispatch(
                     f"Template {parent_repo!r} is not a working directory; "
                     "use a file:// URL for a bare Git repository or bundle."
                 )
-            if _has_manifest(local_root):
+            if locked is not None or _has_manifest(local_root):
                 raise ScafResolveError(
                     f"Compose parent {parent_repo!r} must be a clean Git working tree."
                 )
@@ -185,11 +188,18 @@ def resolve_dispatch(
             compose_snapshot = snapshot
 
     source = workspace.resolve(
-        parent_repo, vcs_ref, invocation_dir, require_clean=False, allow_sparse=True
+        parent_repo,
+        vcs_ref,
+        invocation_dir,
+        require_clean=locked is not None,
+        allow_sparse=locked is None,
+        locked=locked,
     )
     manifest = inspect_managed_path(source.root, "scaf.yaml")
-    if local_root is not None and (
-        compose_snapshot is not None or manifest.kind != "missing"
+    if (
+        locked is None
+        and local_root is not None
+        and (compose_snapshot is not None or manifest.kind != "missing")
     ):
         if git.is_sparse(local_root):
             raise ScafResolveError(
@@ -216,7 +226,11 @@ def resolve_dispatch(
 
 
 def resolve_child(
-    workspace: ResolutionWorkspace, parent: ResolvedSource, spec: DependencySpec
+    workspace: ResolutionWorkspace,
+    parent: ResolvedSource,
+    spec: DependencySpec,
+    *,
+    locked: LockedSource | None = None,
 ) -> ResolvedSource:
     child_locator = normalize_copier_git_locator(spec.repo)
     parent_is_remote = _is_remote(parent.resolved_locator)
@@ -230,7 +244,7 @@ def resolve_child(
             "use a Git URL or an absolute path with a remote Compose parent."
         )
     base = parent.root if parent_is_remote else Path(parent.resolved_locator)
-    source = workspace.resolve(spec.repo, spec.ref, base)
+    source = workspace.resolve(spec.repo, spec.ref, base, locked=locked)
     if _has_manifest(source.root):
         raise ScafValidationError(
             f"Child {spec.name!r} contains scaf.yaml; Compose must be flat."
@@ -238,7 +252,11 @@ def resolve_child(
     return source
 
 
-def resolve_composition(request: CandidateRequest) -> CompositionAnalysis:
+def resolve_composition(
+    request: CandidateRequest,
+    *,
+    locked_children: Mapping[str, LockedSource] | None = None,
+) -> CompositionAnalysis:
     _contain_copier_clones(request.workspace)
     parent = request.parent
     manifest = load_manifest(parent.root, __version__)
@@ -257,7 +275,16 @@ def resolve_composition(request: CandidateRequest) -> CompositionAnalysis:
             "parent": storable_answers(questions.answers, questions.secret_questions)
         }
         for spec in manifest.dependencies:
-            source = resolve_child(request.workspace, parent, spec)
+            source = resolve_child(
+                request.workspace,
+                parent,
+                spec,
+                locked=(
+                    locked_children.get(spec.name)
+                    if locked_children is not None
+                    else None
+                ),
+            )
             supplied = evaluate_answer_mapping(
                 spec.name, spec.answers, questions.answers, questions.environment
             )

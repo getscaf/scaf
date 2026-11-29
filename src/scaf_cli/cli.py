@@ -9,6 +9,7 @@ from .create import CreateOptions, create_project
 from .errors import ScafError
 from .preview import PreviewOptions, preview_parent
 from .reports import format_preview, format_validation
+from .update import update_project
 from .validate import validate_parent
 from .version import __version__
 
@@ -40,7 +41,11 @@ def build_parser() -> argparse.ArgumentParser:
         "--offline", action="store_true", help="Check local files only"
     )
 
-    commands.add_parser("update")
+    update = commands.add_parser(
+        "update",
+        description="Update the current Compose project. Only use with trusted parent and child templates.",
+    )
+    update.add_argument("--vcs-ref")
     commands.add_parser("status")
     return parser
 
@@ -74,6 +79,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         elif args.command == "validate":
             report = validate_parent(args.parent_repo_or_path, args.offline, Path.cwd())
             print(format_validation(report))
+        elif args.command == "update":
+            update_project(Path.cwd(), args.vcs_ref)
     except ScafError as error:
         print(f"{type(error).__name__}: {error}", file=sys.stderr)
         return 2
