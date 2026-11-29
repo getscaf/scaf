@@ -192,6 +192,14 @@ def _parse_rule(value: object, path: str, children: set[str]) -> ComposeRule:
             raise ScafValidationError(f"{label} dedupe_lines must be a boolean")
         if header is not None and not isinstance(header, str):
             raise ScafValidationError(f"{label} header must be a string or null")
+        for field, text in (("separator", separator), ("header", header)):
+            if text is not None:
+                try:
+                    text.encode("utf-8")
+                except UnicodeEncodeError as error:
+                    raise ScafValidationError(
+                        f"{label} {field} must be valid UTF-8 text"
+                    ) from error
         return ConcatRule(
             sources=tuple(child(raw, "sources") for raw in sources),
             separator=separator,

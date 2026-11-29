@@ -145,6 +145,45 @@ def test_structural_conflicts_cover_casefold_groups_and_ancestor_files():
     assert "assets-old/logo" not in str(raised.value)
 
 
+@pytest.mark.parametrize(
+    "target, other, structural_reason",
+    [
+        ("Docs", "docs/page", "directory prefix"),
+        ("Docs", "Docs/page", "directory prefix"),
+        ("Docs", "docs", "collide ignoring case"),
+        (".scaf/state.json", "ordinary", "reserved"),
+    ],
+)
+def test_invalid_rule_reports_both_source_and_structural_conflicts(
+    target, other, structural_reason
+):
+    manifest = ComposeManifest(None, (), {target: PreferRule("python")})
+    analysis = analyze_ownership(manifest, [_child("python")], _files(other))
+
+    assert target not in analysis.by_path
+    assert {issue.category for issue in analysis.conflicts} == {
+        "validation",
+        "conflict",
+    }
+    with pytest.raises(ScafConflictError) as raised:
+        require_ownership_map(analysis)
+    message = str(raised.value)
+    assert target in message
+    assert structural_reason in message
+    assert "source 'python' is missing" in message
+
+
+def test_ambiguous_pass_through_also_participates_in_structural_checks():
+    analysis = analyze_ownership(
+        EMPTY, [_child("python", "Docs"), _child("docker", "Docs")], _files("docs/page")
+    )
+    with pytest.raises(ScafConflictError) as raised:
+        require_ownership_map(analysis)
+    message = str(raised.value)
+    assert "without a compose rule" in message
+    assert "directory prefix of 'docs/page'" in message
+
+
 def test_ignores_excluded_and_suppressed_only_paths_for_final_collisions():
     analysis = analyze_ownership(
         EMPTY,

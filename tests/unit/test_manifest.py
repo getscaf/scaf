@@ -233,6 +233,20 @@ compose:
     ]
 
 
+@pytest.mark.parametrize("field", ["header", "separator"])
+def test_concat_rejects_yaml_surrogate_escape(field):
+    yaml_text = rf"""
+dependencies: [{{name: python, repo: local}}]
+compose:
+  combined.txt:
+    strategy: concat
+    sources: [python]
+    {field}: "\uD800"
+"""
+    with pytest.raises(ScafValidationError, match=rf"combined\.txt.*{field}.*UTF-8"):
+        parse_manifest(yaml_text, "1.26.2")
+
+
 def test_parsed_manifest_mappings_are_read_only():
     manifest = parse_manifest("dependencies: [{name: python, repo: a}]", "1.26.2")
 

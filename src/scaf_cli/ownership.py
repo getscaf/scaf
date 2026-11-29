@@ -1,5 +1,5 @@
 from collections import defaultdict
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from json import dumps
 from types import MappingProxyType
@@ -108,9 +108,9 @@ def _missing_rule(path: str, candidates: tuple[str, ...], parent: bool) -> str:
     )
 
 
-def _structural_conflicts(owners: Mapping[str, Owner]) -> list[OwnershipConflict]:
+def _structural_conflicts(paths: Iterable[str]) -> list[OwnershipConflict]:
     folded_paths = defaultdict(list)
-    for path in owners:
+    for path in sorted(paths):
         folded_paths[path.casefold()].append(path)
 
     conflicts = []
@@ -156,13 +156,16 @@ def analyze_ownership(
             if path not in suppressed:
                 passthrough[path].append(child.name)
 
+    intended_paths = parent_files.keys() | passthrough.keys() | manifest.compose.keys()
     owners = {}
     conflicts = []
-    for path in sorted(parent_files.keys() | produced.keys() | manifest.compose.keys()):
+    # Check the reserved namespace even for suppressed-only child output.
+    for path in sorted(intended_paths | produced.keys()):
         parent = path in parent_files
         child_names = tuple(produced.get(path, ()))
         rule = manifest.compose.get(path)
-        if path.split("/", 1)[0].casefold() == ".scaf":
+        reserved = path.split("/", 1)[0].casefold() == ".scaf"
+        if reserved:
             candidates = (("parent",) if parent else ()) + child_names
             conflicts.append(
                 OwnershipConflict(
@@ -171,7 +174,7 @@ def analyze_ownership(
                     "Targets reserved .scaf metadata. Rename or exclude this output.",
                 )
             )
-        elif rule is not None:
+        if rule is not None:
             owner = _rule_owner(rule)
             _, issues = _strategy_records(path, owner, children_by_name, parent_files)
             conflicts.extend(issues)
@@ -194,7 +197,10 @@ def analyze_ownership(
                     OwnershipConflict(path, active, _missing_rule(path, active, parent))
                 )
 
-    conflicts.extend(_structural_conflicts(owners))
+        if reserved:
+            owners.pop(path, None)
+
+    conflicts.extend(_structural_conflicts(intended_paths))
     return OwnershipAnalysis(
         MappingProxyType(owners),
         tuple(sorted(conflicts, key=lambda conflict: conflict.path)),
