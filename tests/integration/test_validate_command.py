@@ -254,3 +254,78 @@ def test_online_reports_missing_extension_without_traceback(
     assert capsys.readouterr().err.startswith(
         "ScafTemplateError: Copier could not load"
     )
+
+
+@pytest.mark.parametrize("include_kind", ["sibling", "symlink"])
+def test_offline_rejects_outside_parent_include(tmp_path, capsys, include_kind):
+    (tmp_path / "outside.yaml").write_text("_subdirectory: template\n")
+    parent = make_parent(tmp_path / "parent", {})
+    if include_kind == "symlink":
+        (parent / "link").symlink_to(tmp_path, target_is_directory=True)
+    include = "../outside.yaml" if include_kind == "sibling" else "link/*.yaml"
+    (parent / "copier.yaml").write_text(f"!include {include}\n")
+
+    assert main(["validate", str(parent), "--offline"]) == 2
+    error = capsys.readouterr().err
+    assert error.startswith("ScafValidationError: ")
+    assert include in error and "copier.yaml" in error
+
+
+def test_online_rejects_absolute_include_for_child_question(
+    tmp_path, isolate_git_config, capsys
+):
+    outside = tmp_path / "outside.yaml"
+    outside.write_text("external_question: value\n")
+    create_copier_template(
+        tmp_path / "child", {}, {"copier.yaml": f"!include {outside}\n"}
+    )
+    parent = make_parent(
+        tmp_path / "parent",
+        {
+            "dependencies": [
+                {
+                    "name": "child",
+                    "repo": "../child",
+                    "answers": {"external_question": "value"},
+                }
+            ]
+        },
+        git=True,
+    )
+
+    assert main(["validate", str(parent)]) == 2
+    error = capsys.readouterr().err
+    assert error.startswith("ScafValidationError: ")
+    assert str(outside) in error and "copier.yaml" in error
+
+
+@pytest.mark.parametrize("offline", [False, True])
+def test_validation_accepts_nested_in_root_includes(
+    tmp_path, isolate_git_config, capsys, offline
+):
+    parent = create_copier_template(
+        tmp_path / "parent",
+        {},
+        {
+            "scaf.yaml": "{}\n",
+            "copier.yaml": "!include [config/*.yaml]\n",
+            "config/parent.yaml": "!include settings/settings.yaml\n",
+            "settings/settings.yaml": "_subdirectory: template\n",
+        },
+    )
+    assert main(["validate", str(parent), *(["--offline"] if offline else [])]) == 0
+    assert capsys.readouterr().err == ""
+
+
+def test_validate_reports_non_string_question_name(
+    tmp_path, isolate_git_config, capsys
+):
+    parent = create_copier_template(
+        tmp_path / "parent",
+        {},
+        {"scaf.yaml": "{}\n", "copier.yaml": "_subdirectory: template\n42: value\n"},
+    )
+    assert main(["validate", str(parent)]) == 2
+    error = capsys.readouterr().err
+    assert error.startswith("ScafValidationError: ")
+    assert "42" in error and "copier.yaml" in error and "Traceback" not in error

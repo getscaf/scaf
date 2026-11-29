@@ -594,3 +594,25 @@ def test_direct_composition_clone_failure_leaves_no_temporary_checkout(
                 )
             )
     assert not list(workspace_root.iterdir())
+
+
+def test_create_child_cannot_declare_questions_via_outside_include(
+    parent, tmp_path, capsys
+):
+    outside = tmp_path / "external.yaml"
+    outside.write_text("label: external\n")
+    create_copier_template(
+        tmp_path / "child",
+        {},
+        {"copier.yaml": f"!include {outside}\n", "value.jinja": "{{ label }}"},
+    )
+    source = parent(dependencies=[{"name": "child", "repo": "../child"}])
+    destination = tmp_path / "output"
+
+    assert_cli_error(
+        capsys,
+        ["create", str(source), str(destination), "--defaults"],
+        "ScafValidationError",
+        str(outside),
+    )
+    assert not destination.exists()

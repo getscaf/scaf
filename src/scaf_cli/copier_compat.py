@@ -4,13 +4,14 @@ import stat
 from collections.abc import Iterator, Mapping
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
-from pathlib import Path
+from glob import iglob
+from pathlib import Path, PureWindowsPath
 from subprocess import CalledProcessError
 from tempfile import TemporaryDirectory
 
 import copier
 import yaml
-from copier import Worker, vcs
+from copier import Worker, template, vcs
 from copier.errors import (
     ConfigFileError,
     InvalidTypeError,
@@ -24,6 +25,8 @@ from jinja2 import Environment, StrictUndefined, TemplateError
 from plumbum import ProcessExecutionError, local
 from prompt_toolkit.validation import ValidationError
 from questionary import unsafe_prompt
+from yamlinclude import YamlIncludeConstructor
+from yamlinclude.readers import get_reader_class_by_name, get_reader_class_by_path
 
 from .errors import (
     ScafAnswerError,
@@ -36,6 +39,114 @@ from .filters import register_builtin_filters
 from .managed_paths import inspect_managed_path
 from .paths import normalize_relative_path
 from .staging import claim_copy_destination
+
+
+class _ConfinedInclude(YamlIncludeConstructor):
+    """Copier 8.1 uses one root-relative include constructor for all YAML files."""
+
+    def load(
+        self,
+        loader,
+        pathname,
+        recursive=False,
+        encoding="",
+        default=YamlIncludeConstructor.__notfound_default__,
+        reader="",
+    ):
+        root = Path(self.base_dir).resolve()
+        message = f"Invalid !include {pathname!r} in {loader.name}:"
+        if not isinstance(pathname, str):
+            raise ScafValidationError(f"{message} expected a path string.")
+        pattern = Path(pathname)
+        if pattern.is_absolute() or PureWindowsPath(pathname).anchor:
+            raise ScafValidationError(f"{message} use a path relative to {root}.")
+
+        def confined(path: Path) -> Path:
+            try:
+                resolved = path.resolve()
+            except (OSError, RuntimeError, ValueError) as error:
+                raise ScafValidationError(f"{message} {error}") from error
+            if not resolved.is_relative_to(root):
+                raise ScafValidationError(f"{message} {path} is outside {root}.")
+            return resolved
+
+        def matches(directory, parts, seen):
+            # Check each directory before glob lists it. The real paths in
+            # seen prevent recursive globbing through symlink loops.
+            resolved = confined(directory)
+            if not parts:
+                if resolved.is_file():
+                    yield directory, resolved
+                return
+            if not resolved.is_dir():
+                return
+            part, *tail = parts
+            if part == "**" and recursive:
+                yield from matches(directory, tail, seen)
+                if resolved not in seen:
+                    for name in iglob("*", root_dir=resolved):
+                        child = directory / name
+                        if confined(child).is_dir():
+                            yield from matches(child, parts, seen | {resolved})
+            else:
+                names = (
+                    iglob(part, root_dir=resolved)
+                    if any(c in part for c in "*?[")
+                    else (part,)
+                )
+                for name in names:
+                    yield from matches(directory / name, tail, frozenset())
+
+        def read(path, resolved):
+            reader_class = (
+                get_reader_class_by_name(reader)
+                if reader
+                else get_reader_class_by_path(str(path))
+            )
+            return reader_class(
+                resolved,
+                encoding=encoding or self.encoding or self.DEFAULT_ENCODING,
+                loader=loader,
+                persist_anchors=False,
+            )()
+
+        path = root / pattern
+        resolved = confined(path)
+        if any(c in pathname for c in "*?["):
+            parts = pattern.parts
+            if recursive and parts[-1] == "**":
+                # A final ** includes files at every depth, not just directories.
+                parts = (*parts, "*")
+            return [
+                read(path, resolved)
+                for path, resolved in matches(root, parts, frozenset())
+            ]
+        if not resolved.exists() and default is not self.__notfound_default__:
+            return default
+        if not resolved.is_file():
+            raise ScafValidationError(f"{message} {path} is not a regular file.")
+        return read(path, resolved)
+
+
+def _load_confined_config(config_path: Path, quiet: bool = False) -> dict:
+    # Keep Copier's flattening, special-list merging and config diagnostics;
+    # replace only the include constructor it installs on its YAML loader.
+    original = template.YamlIncludeConstructor
+    template.YamlIncludeConstructor = _ConfinedInclude
+    try:
+        if not config_path.resolve().is_relative_to(config_path.parent.resolve()):
+            raise ScafValidationError(
+                f"Copier config {config_path} is outside its source root."
+            )
+        config = load_template_config(config_path, quiet=quiet)
+    finally:
+        template.YamlIncludeConstructor = original
+    for key in config:
+        if not isinstance(key, str):
+            raise ScafValidationError(
+                f"Invalid Copier declaration name {key!r} in {config_path}: expected a string."
+            )
+    return config
 
 
 def _validate_checkout(checkout: Path) -> None:
@@ -228,7 +339,7 @@ class Copier81Compatibility:
     def parent_subdirectory(config_path: Path) -> object:
         Copier81Compatibility.require_supported_version()
         try:
-            return load_template_config(config_path, quiet=True).get("_subdirectory")
+            return _load_confined_config(config_path, quiet=True).get("_subdirectory")
         except (
             yaml.YAMLError,
             OSError,
@@ -514,6 +625,11 @@ class Copier81Compatibility:
     @staticmethod
     @contextmanager
     def translate_errors() -> Iterator[None]:
+        Copier81Compatibility.require_supported_version()
+        # All adapter Worker operations share this scope. Copier lazily reads
+        # its config from Template._raw_config as questions or rendering need it.
+        original = template.load_template_config
+        template.load_template_config = _load_confined_config
         try:
             yield
         except ScafError:
@@ -522,3 +638,5 @@ class Copier81Compatibility:
             raise ScafTemplateError("Execution stopped by user") from error
         except (UserMessageError, UnsafeTemplateError) as error:
             raise ScafTemplateError("\n".join(map(str, error.args))) from error
+        finally:
+            template.load_template_config = original
