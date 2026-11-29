@@ -8,7 +8,8 @@ from pathlib import Path
 from .create import CreateOptions, create_project
 from .errors import ScafError
 from .preview import PreviewOptions, preview_parent
-from .reports import format_preview, format_validation
+from .reports import format_preview, format_status, format_validation
+from .status import status_project
 from .update import update_project
 from .validate import validate_parent
 from .version import __version__
@@ -81,6 +82,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             print(format_validation(report))
         elif args.command == "update":
             update_project(Path.cwd(), args.vcs_ref)
+        elif args.command == "status":
+            print(format_status(status_project(Path.cwd())))
     except ScafError as error:
         print(f"{type(error).__name__}: {error}", file=sys.stderr)
         return 2

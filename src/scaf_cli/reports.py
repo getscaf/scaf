@@ -98,3 +98,44 @@ def format_preview(report: PreviewReport) -> str:
     if not report.ownership.conflicts:
         lines.extend(("", "All final paths have exactly one owner."))
     return "\n".join(lines)
+
+
+@dataclass(frozen=True)
+class StatusReport:
+    parent: Mapping[str, str]
+    children: tuple[Mapping[str, str], ...]
+    owner_counts: Mapping[str, int]
+    excluded_count: int
+    suppressed_count: int
+    local_changes: tuple[str, ...]
+
+
+def format_status(report: StatusReport) -> str:
+    def format_lock(lock: Mapping[str, str]) -> str:
+        return f"{lock['repo']} — ref {lock['selected_ref']}, commit {lock['commit']}"
+
+    lines = ["Scaf Status", f"Parent: {format_lock(report.parent)}", "", "Children:"]
+    lines.extend(
+        f"  {child['name']}: {format_lock(child)}" for child in report.children
+    )
+    if not report.children:
+        lines.append("  (none)")
+
+    lines.extend(("", "Managed files by owner:"))
+    lines.extend(
+        f"  {kind}: {count}" for kind, count in sorted(report.owner_counts.items())
+    )
+    if not report.owner_counts:
+        lines.append("  (none)")
+
+    lines.extend(
+        (
+            "",
+            f"Excluded patterns: {report.excluded_count}",
+            f"Suppressed patterns: {report.suppressed_count}",
+            "",
+            "Local changes (potential update conflicts):",
+        )
+    )
+    lines.extend(f"  {change}" for change in report.local_changes or ("(none)",))
+    return "\n".join(lines)
