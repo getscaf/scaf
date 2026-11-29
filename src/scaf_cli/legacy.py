@@ -1,4 +1,5 @@
 import errno
+import hashlib
 import os
 import re
 import stat
@@ -15,6 +16,28 @@ RESERVED_COMMANDS = frozenset(
 )
 FULLSTACK = "https://github.com/sixfeetup/scaf-fullstack-template.git"
 LAMBDA = "https://github.com/sixfeetup/scaf-aws-lambda-app-template.git"
+
+# Pre-uv tags v20220826a through v1.26.2 (v20220826a lacks the file).
+# for tag in $(git tag); do git cat-file -e "$tag:scaf" 2>/dev/null &&
+#   git show "$tag:scaf" | sha256sum; done | cut -d ' ' -f1 | sort -u
+_LEGACY_LAUNCHER_HASHES = frozenset(
+    {
+        "03d404d83ffac46b2e14ef27caefa9c7714f10c3b4d204b22ba3d73d5c4b88ea",
+        "1f18924cd7b5e9f4f5351aa4bbd9538c69ac66e0c488a498daf4091802a73165",
+        "209f0ce6d6e7105f671dcae6bc94a89e78b440849d43b7e803de46c1e657890e",
+        "36ca726d382eeac68acdf9ee685da25f9b2715f89e962f7128968d0c7d282d19",
+        "425893477059f6fd4a34a76c380766acc3980296dff75b8aed85ae88cd677f2b",
+        "444765676adb8fd86bd3f351378bce7a07ef7e620212d4ad34d3be12177379cd",
+        "4d55fe10ba23a33cba222f877f69c2a3caad9e093133f3966c36af2b35225e29",
+        "540e3cf75e3d401deaea2eb8a27d13834c72aab71f06c0307d3aea57612320f3",
+        "7947b5d22f32621631143c5bee9d8e32a03fc341d1d7c6117572d0f41c4d3f75",
+        "8e6ffd770a7e1a58d6e7a16fff41ea6dfe4dfe84cecb982c3b917f0663531acb",
+        "a522fd64de29b1f0e0a73d7797016742c73321daae25db9f442911d670886aa1",
+        "d2a84fbc7916550d0b12c2161300731b441d985af87bf791fe3ee6de587e2a61",
+        "d33519fd7fad48b82736c156148695309a358a78fa5d86010db86f6e31bf4551",
+    }
+)
+_MAX_LEGACY_LAUNCHER_SIZE = 94_189  # Largest `git cat-file -s "$tag:scaf"` (v1.22.0).
 
 
 @dataclass(frozen=True)
@@ -114,13 +137,13 @@ def _unlink_recognized_script(bin_fd: int, name: str) -> bool:
     try:
         if not os.path.samestat(entry, os.fstat(fd)):
             return False
-        prefix = os.read(fd, 4096)
-        # Shebang and help heading from the historical single-file launcher.
-        if not prefix.startswith(b"#!/usr/bin/env bash\n") or (
-            b"\nScaf - Project scaffolding CLI tool\n" not in prefix
-        ):
+        contents = os.read(fd, _MAX_LEGACY_LAUNCHER_SIZE + 1)
+        if len(contents) != entry.st_size or len(contents) > _MAX_LEGACY_LAUNCHER_SIZE:
             return False
-        if not os.path.samestat(entry, os.lstat(name, dir_fd=bin_fd)):
+        if hashlib.sha256(contents).hexdigest() not in _LEGACY_LAUNCHER_HASHES:
+            return False
+        current = os.lstat(name, dir_fd=bin_fd)
+        if not os.path.samestat(entry, current) or current.st_size != len(contents):
             return False
         os.unlink(name, dir_fd=bin_fd)
         return True

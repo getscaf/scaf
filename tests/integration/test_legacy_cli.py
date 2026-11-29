@@ -5,6 +5,7 @@ from unittest.mock import Mock
 import pytest
 from support.copier_templates import create_copier_template
 from support.git_repositories import commit_files, git
+from support.legacy_launchers import V1_0_0, V1_26_2
 
 from scaf_cli.cli import main
 from scaf_cli.legacy import normalize_legacy_argv
@@ -119,25 +120,6 @@ def test_upgrade_runs_uv_and_preserves_bin_selection(preferred, monkeypatch):
     assert run.call_args.kwargs["env"]["UV_TOOL_BIN_DIR"] == (preferred or "uv bin")
 
 
-# Opening lines and help text from the pre-uv launcher in git history.
-LEGACY_SCRIPT = """#!/usr/bin/env bash
-
-# Check python is available
-if ! command -v python3 &>/dev/null && ! command -v python &>/dev/null; then
-    echo "Missing python3 command. Please install python3."
-    exit 1;
-fi
-
-print_help() {
-  cat << EOF
-Usage: $0 project_slug [OPTIONS] [TEMPLATE]
-
-Scaf - Project scaffolding CLI tool
-EOF
-}
-"""
-
-
 @pytest.fixture
 def legacy_bin(tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(tmp_path))
@@ -163,10 +145,10 @@ def test_uninstall_runs_uv_before_removing_pre_uv_launcher(
     else:
         bin_dir.mkdir()
     launcher = bin_dir / "scaf"
-    launcher.write_text(LEGACY_SCRIPT)
+    launcher.write_bytes(V1_26_2)
 
     def uninstall(*args, **kwargs):
-        assert launcher.read_text() == LEGACY_SCRIPT
+        assert launcher.read_bytes() == V1_26_2
 
     subprocess.run.side_effect = uninstall
 
@@ -180,26 +162,47 @@ def test_uninstall_runs_uv_before_removing_pre_uv_launcher(
         assert not (target_dir / "scaf").exists()
 
 
-@pytest.mark.parametrize("symlink", [False, True])
+def test_uninstall_removes_exact_historical_launcher_without_old_help_heading(
+    legacy_bin,
+):
+    legacy_bin.mkdir()
+    launcher = legacy_bin / "scaf"
+    launcher.write_bytes(V1_0_0)
+
+    assert main(["--uninstall"]) == 0
+
+    assert not launcher.exists()
+
+
+@pytest.mark.parametrize(
+    ("contents", "symlink"),
+    [
+        (b"#!/usr/bin/env bash\nprintf 'not Scaf'\n", False),
+        (
+            b"#!/usr/bin/env bash\ncat <<EOF\nScaf - Project scaffolding CLI tool\nEOF\n",
+            False,
+        ),
+        (V1_26_2 + b"# local customization\n", False),
+        (V1_26_2, True),
+    ],
+    ids=["unrelated", "wrapper-with-old-heading", "modified-release", "symlink"],
+)
 def test_uninstall_keeps_unrecognized_launcher_with_notice(
-    symlink, tmp_path, legacy_bin, capsys
+    contents, symlink, tmp_path, legacy_bin, capsys
 ):
     legacy_bin.mkdir()
     launcher = legacy_bin / "scaf"
     if symlink:
         target = tmp_path / "target"
-        target.write_text(LEGACY_SCRIPT)
+        target.write_bytes(contents)
         launcher.symlink_to(target)
     else:
-        launcher.write_text("#!/usr/bin/env bash\nprintf 'not Scaf'\n")
+        launcher.write_bytes(contents)
 
     assert main(["--uninstall"]) == 0
 
     assert launcher.is_symlink() is symlink
-    if symlink:
-        assert target.read_text() == LEGACY_SCRIPT
-    else:
-        assert launcher.read_text() == "#!/usr/bin/env bash\nprintf 'not Scaf'\n"
+    assert launcher.read_bytes() == contents
     output = capsys.readouterr()
     assert str(launcher) in output.out + output.err
 
@@ -220,9 +223,9 @@ def test_uninstall_keeps_launcher_replaced_between_stat_and_open(
 ):
     legacy_bin.mkdir()
     launcher = legacy_bin / "scaf"
-    launcher.write_text(LEGACY_SCRIPT)
+    launcher.write_bytes(V1_26_2)
     replacement = legacy_bin / "replacement"
-    replacement.write_text(LEGACY_SCRIPT)
+    replacement.write_bytes(V1_26_2)
     real_open = os.open
 
     def replace_on_open(path, flags, *args, **kwargs):
@@ -235,7 +238,7 @@ def test_uninstall_keeps_launcher_replaced_between_stat_and_open(
         assert main(["--uninstall"]) == 0
 
     assert not replacement.exists()
-    assert launcher.read_text() == LEGACY_SCRIPT
+    assert launcher.read_bytes() == V1_26_2
     output = capsys.readouterr()
     assert str(launcher) in output.out + output.err
 
