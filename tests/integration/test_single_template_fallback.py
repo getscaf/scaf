@@ -90,6 +90,56 @@ def test_single_template_validates_cast_supplied_answers(
     assert (destination / "value").read_text() == rendered
 
 
+@pytest.mark.parametrize(
+    ("supplied", "message"),
+    [
+        ('"true"', None),
+        ("true", "Boolean choice is disabled"),
+        ("blocked", "  Blocked by question validator  "),
+    ],
+    ids=["disabled-on-reparse", "disabled-on-initial-parse", "question-validator"],
+)
+def test_single_template_choice_validation(tmp_path, capsys, supplied, message):
+    source = tmp_path / "template"
+    source.mkdir()
+    (source / "copier.yaml").write_text(
+        """enabled:
+  type: yaml
+  choices:
+    Boolean: {value: true, validator: Boolean choice is disabled}
+    String: {value: '"true"'}
+    Blocked: {value: blocked}
+  validator: "{% if enabled == 'blocked' %}  Blocked by question validator  {% endif %}"
+"""
+    )
+    (source / "value.jinja").write_text("{{ enabled | tojson }}")
+    answers = tmp_path / "answers.yml"
+    answers.write_text(f"enabled: '{supplied}'\n")
+    destination = tmp_path / "output"
+
+    if message is None:
+        native = tmp_path / "native"
+        copier.run_copy(
+            str(source), native, data={"enabled": supplied}, defaults=True, quiet=True
+        )
+        assert (native / "value").read_text() == '"true"'
+        assert (
+            create(source, destination, "--defaults", "--answers-file", str(answers))
+            == 0
+        )
+        assert (destination / "value").read_text() == '"true"'
+    else:
+        assert (
+            create(source, destination, "--defaults", "--answers-file", str(answers))
+            == 2
+        )
+        assert capsys.readouterr().err == (
+            "ScafAnswerError: Template answer 'enabled': "
+            f"invalid answer (expected yaml): {message}\n"
+        )
+        assert not destination.exists()
+
+
 @pytest.fixture
 def copier_scratch(tmp_path, monkeypatch, isolate_git_config):
     scratch = tmp_path / "temporary"

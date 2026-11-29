@@ -342,6 +342,8 @@ class _AnswerQuestion(Question):
         try:
             parsed = self.parse_answer(answer)
         except _AuthoredAnswerMessage:
+            if ignore_parse_failure:
+                return True
             raise
         except Exception:
             return ignore_parse_failure
@@ -643,10 +645,10 @@ class Copier81Compatibility:
                         answer = question.parse_answer(supplied)
                         if single:
                             validation_input = answer
-                    # Copier's native _ask passes the cast answer to validation
-                    # and ignores a failed second parse (e.g. a decoded JSON string).
+                    # Native Copier ignores a failed second parse, including a
+                    # disabled choice, but not a message from the question validator.
                     if not question.validate_answer(
-                        validation_input, ignore_parse_failure=single
+                        validation_input, ignore_parse_failure=single and not resolved
                     ):
                         raise ValueError("Invalid answer")
                 elif worker.defaults or secret_default:
