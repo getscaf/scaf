@@ -54,6 +54,13 @@ class GitClient:
 
     def has_uncommitted_path(self, path: Path, relative: str) -> bool:
         pathspec = ("--", relative)
+        entries = self._index_entries(path, *pathspec)
+        # -v uses S for skip-worktree and s when assume-unchanged is set too.
+        if any(entry.startswith(("S ", "s ")) for entry in entries):
+            raise ScafResolveError(
+                f"Local Git parent {str(path)!r}: cannot determine the working-tree state of {relative}; "
+                "clear its skip-worktree flag or use a cone-mode sparse checkout."
+            )
         return bool(
             self._run(
                 path,
@@ -62,7 +69,7 @@ class GitClient:
                 "--untracked-files=all",
                 *pathspec,
             )
-        ) or self._hidden_paths_dirty(path, *pathspec, sparse_path=relative)
+        ) or self._hidden_paths_dirty(path, entries, *pathspec)
 
     def is_sparse(self, path: Path) -> bool:
         return (
@@ -81,27 +88,17 @@ class GitClient:
         if self._run(path, *_STATUS_ARGS, "--untracked-files=all"):
             return False
 
-        return not self._hidden_paths_dirty(path)
+        return not self._hidden_paths_dirty(path, self._index_entries(path))
+
+    def _index_entries(self, path: Path, *pathspec: str) -> list[str]:
+        return self._run(path, "ls-files", "-v", "-z", *pathspec).split("\0")
 
     def _hidden_paths_dirty(
-        self, path: Path, *pathspec: str, sparse_path: str | None = None
+        self, path: Path, entries: list[str], *pathspec: str
     ) -> bool:
-        entries = self._run(path, "ls-files", "-v", "-z", *pathspec).split("\0")
-        hidden = [
-            entry
-            for entry in entries
-            if entry and (entry[0] == "S" or entry[0].islower())
-        ]
-        if not hidden:
-            return False
-        if (
-            sparse_path is not None
-            and all(entry[0] in {"S", "s"} for entry in hidden)
-            and not os.path.lexists(path / sparse_path)
-            and self.is_sparse(path)
+        if not any(
+            entry and (entry[0] == "S" or entry[0].islower()) for entry in entries
         ):
-            # This absence is a sparse omission, not a deletion. Compose still
-            # rejects sparse sources; only the pre-dispatch path check uses this.
             return False
 
         # The original index may hide worktree changes.

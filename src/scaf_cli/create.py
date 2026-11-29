@@ -36,21 +36,29 @@ class CreateOptions:
     injected_answers: Mapping[str, object]
 
 
+_ANSWER_SCALARS = (type(None), bool, int, float, str)
+
+
 def _answers_equal(left: object, right: object) -> bool:
-    if type(left) is not type(right):
+    kind = type(left)
+    if kind is not type(right):
         return False
-    if isinstance(left, list):
+    if kind in _ANSWER_SCALARS:
+        return left == right
+    if kind is list:
         return len(left) == len(right) and all(
             _answers_equal(a, b) for a, b in zip(left, right)
         )
-    if isinstance(left, dict):
+    if kind is dict:
+        if any(type(key) not in _ANSWER_SCALARS for key in (*left, *right)):
+            return False
         right_by_typed_key = {(type(key), key): value for key, value in right.items()}
         return len(left) == len(right) and all(
             (type(key), key) in right_by_typed_key
             and _answers_equal(value, right_by_typed_key[type(key), key])
             for key, value in left.items()
         )
-    return left == right
+    return False
 
 
 def load_create_answers(

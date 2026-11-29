@@ -1,3 +1,4 @@
+import os
 import sys
 import sysconfig
 import tempfile
@@ -325,8 +326,8 @@ def test_sparse_single_template_renders_the_full_selected_commit(
     assert (destination / "other/file").read_text() == "selected"
 
 
-def test_sparse_omission_is_not_a_deleted_manifest_at_an_older_single_tag(
-    tmp_path, isolate_git_config
+def test_sparse_omission_has_undetermined_manifest_state_at_single_tag(
+    tmp_path, isolate_git_config, capsys
 ):
     source = create_copier_template(tmp_path / "template", {}, {"kept/file": "single"})
     git(source, "tag", "v1.0.0")
@@ -335,8 +336,11 @@ def test_sparse_omission_is_not_a_deleted_manifest_at_an_older_single_tag(
     assert not (source / "scaf.yaml").exists()
     assert not git(source, "status", "--porcelain")
     destination = tmp_path / "output"
-    assert create(source, destination, "--defaults", "--vcs-ref", "v1.0.0") == 0
-    assert (destination / "kept/file").read_text() == "single"
+    assert create(source, destination, "--defaults", "--vcs-ref", "v1.0.0") == 2
+    stderr = capsys.readouterr().err
+    assert "ScafResolveError:" in stderr and "cannot determine" in stderr
+    assert "cone-mode" in stderr and "skip-worktree" in stderr
+    assert not destination.exists()
 
 
 def test_native_skip_if_exists_does_not_skip_new_output(tmp_path):
@@ -400,3 +404,126 @@ def test_answer_merge_compares_nested_value_types(
     else:
         with pytest.raises(ScafAnswerError, match="'value' differs"):
             load_create_answers(path, {"value": injected})
+
+
+@pytest.mark.parametrize("ref", ["HEAD", "v1.0.0"])
+def test_deleted_manifest_flagged_skip_worktree_fails_closed_in_cone_mode(
+    tmp_path, isolate_git_config, capsys, ref
+):
+    source = create_copier_template(tmp_path / "template", {}, {"kept/file": "single"})
+    git(source, "tag", "v1.0.0")
+    commit_files(source, {"scaf.yaml": "dependencies: []\n"}, "Add manifest")
+    git(source, "sparse-checkout", "set", "--cone", "kept")
+    assert (source / "scaf.yaml").is_file()
+    git(source, "update-index", "--skip-worktree", "scaf.yaml")
+    (source / "scaf.yaml").unlink()
+    assert git(source, "ls-files", "-v", "--", "scaf.yaml") == "S scaf.yaml"
+    destination = tmp_path / "output"
+    assert create(source, destination, "--defaults", "--vcs-ref", ref) == 2
+    stderr = capsys.readouterr().err
+    assert "ScafResolveError:" in stderr and "cannot determine" in stderr
+    assert "scaf.yaml" in stderr and "skip-worktree" in stderr
+    assert not destination.exists()
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root bypasses directory permissions")
+def test_interrupt_cleans_claimed_destination_with_no_permissions(
+    tmp_path, monkeypatch, capsys
+):
+    source = tmp_path / "template"
+    source.mkdir()
+    (source / "value").write_text("partial")
+    destination = tmp_path / "output"
+    render_file = copier.Worker._render_file
+
+    def interrupt(worker, path):
+        render_file(worker, path)
+        assert (destination / "value").read_text() == "partial"
+        destination.chmod(0)
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(copier.Worker, "_render_file", interrupt)
+    try:
+        assert create(source, destination, "--defaults") == 2
+        assert "ScafTemplateError: Execution stopped by user" in capsys.readouterr().err
+        assert not destination.exists()
+    finally:
+        if destination.exists():
+            destination.chmod(0o700)
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root bypasses directory permissions")
+def test_failed_claim_with_unreadable_umask_leaves_no_destination(
+    tmp_path, monkeypatch, capsys
+):
+    source = tmp_path / "template"
+    source.mkdir()
+    (source / "value").write_text("file")
+    destination = tmp_path / "output"
+    ask = copier.Worker._ask
+    masks = []
+
+    def ask_with_umask(worker):
+        ask(worker)
+        # Apply the mask at the claim boundary, not to Copier's Git probes.
+        masks.append(os.umask(0o422))
+
+    monkeypatch.setattr(copier.Worker, "_ask", ask_with_umask)
+    try:
+        assert create(source, destination, "--defaults") == 2
+        stderr = capsys.readouterr().err
+        assert "ScafTemplateError:" in stderr and "Permission denied" in stderr
+        assert "Traceback" not in stderr
+        assert not destination.exists()
+    finally:
+        if masks:
+            os.umask(masks[0])
+        if destination.exists():
+            destination.chmod(0o700)
+
+
+@pytest.mark.parametrize(
+    "yaml_value, injected",
+    [("!!set {true}", {1}), ("!!pairs [{name: [true]}]", [("name", [1])])],
+)
+def test_non_json_answers_conflict_only_when_their_keys_collide(
+    tmp_path, yaml_value, injected
+):
+    from scaf_cli.create import load_create_answers
+    from scaf_cli.errors import ScafAnswerError
+
+    path = tmp_path / "answers.yml"
+    path.write_text(f"value: {yaml_value}\n")
+    assert type(load_create_answers(path, {})["value"]) is type(injected)
+    assert load_create_answers(None, {"value": injected})["value"] is injected
+    with pytest.raises(ScafAnswerError, match="'value' differs"):
+        load_create_answers(path, {"value": injected})
+
+
+def test_failed_descriptor_check_rolls_back_empty_copy_destination(
+    tmp_path, monkeypatch, capsys
+):
+    import errno
+    import fcntl
+
+    source = tmp_path / "template"
+    source.mkdir()
+    (source / "value").write_text("file")
+    destination = tmp_path / "output"
+    fstat = os.fstat
+
+    def fail_on_read_descriptor(fd):
+        result = fstat(fd)
+        if (
+            destination.exists()
+            and os.path.samestat(result, destination.lstat())
+            and not (fcntl.fcntl(fd, fcntl.F_GETFL) & getattr(os, "O_PATH", 0))
+        ):
+            raise OSError(errno.EIO, "cannot inspect read descriptor")
+        return result
+
+    monkeypatch.setattr(os, "fstat", fail_on_read_descriptor)
+    assert create(source, destination, "--defaults") == 2
+    stderr = capsys.readouterr().err
+    assert "ScafTemplateError:" in stderr and "cannot inspect read descriptor" in stderr
+    assert not destination.exists()

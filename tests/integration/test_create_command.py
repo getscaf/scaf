@@ -480,7 +480,7 @@ def test_dirty_manifest_cannot_fall_back_even_at_manifest_free_tag(
         capsys,
         ["create", str(repo), str(destination), "--defaults", "--vcs-ref", "v1.0.0"],
         "ScafResolveError",
-        "dirty",
+        "cannot determine" if manifest_status == "skip-worktree" else "dirty",
     )
     assert not destination.exists()
 

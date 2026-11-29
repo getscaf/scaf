@@ -81,9 +81,9 @@ def _remove_contents(fd: int, *, repair: bool = False) -> None:
     if repair:
         directory = os.fstat(fd)
         mode = stat.S_IMODE(directory.st_mode)
-        writable = mode | stat.S_IWUSR | stat.S_IXUSR
-        if writable != mode and directory.st_uid == os.geteuid():
-            os.fchmod(fd, writable)
+        accessible = mode | stat.S_IRUSR | stat.S_IWUSR | stat.S_IXUSR
+        if accessible != mode and directory.st_uid == os.geteuid():
+            os.fchmod(fd, accessible)
     for name in os.listdir(fd):
         entry = os.stat(name, dir_fd=fd, follow_symlinks=False)
         if not stat.S_ISDIR(entry.st_mode):
@@ -99,21 +99,19 @@ def _remove_contents(fd: int, *, repair: bool = False) -> None:
 
 
 def _remove_verified_directory(
-    name: str, parent_fd: int, expected: os.stat_result
+    name: str, parent_fd: int, expected: os.stat_result, fd: int
 ) -> None:
     try:
-        fd = os.open(name, _DIRECTORY_FLAGS, dir_fd=parent_fd)
+        actual = os.stat(name, dir_fd=parent_fd, follow_symlinks=False)
     except FileNotFoundError:
         return
+    _require_same_directory(expected, actual, name)
+    _require_same_directory(expected, os.fstat(fd), name)
     try:
-        _require_same_directory(expected, os.fstat(fd), name)
-        try:
-            _remove_contents(fd)
-        except PermissionError:
-            _remove_contents(fd, repair=True)
-        _rmdir_verified(name, parent_fd, expected)
-    finally:
-        os.close(fd)
+        _remove_contents(fd)
+    except PermissionError:
+        _remove_contents(fd, repair=True)
+    _rmdir_verified(name, parent_fd, expected)
 
 
 @contextmanager
@@ -131,22 +129,43 @@ def claim_copy_destination(destination: Path) -> Iterator[None]:
             raise ScafValidationError(
                 f"Destination '{destination}' already exists."
             ) from error
-        directory_fd = os.open(name, _DIRECTORY_FLAGS, dir_fd=parent_fd)
+        expected = identity_fd = directory_fd = None
+        ready = False
         try:
-            expected = os.fstat(directory_fd)
-            try:
-                yield
-            except BaseException as error:
+            # Record the identity before any open that may need read permission.
+            # The mkdir-to-stat window has the same threat model as stage_create.
+            expected = os.stat(name, dir_fd=parent_fd, follow_symlinks=False)
+            if sys.platform == "linux" and hasattr(os, "O_PATH"):
+                identity_fd = os.open(name, _PARENT_FLAGS, dir_fd=parent_fd)
+                _require_same_directory(expected, os.fstat(identity_fd), name)
+                directory_fd = os.open(".", _DIRECTORY_FLAGS, dir_fd=identity_fd)
+            else:
+                directory_fd = os.open(name, _DIRECTORY_FLAGS, dir_fd=parent_fd)
+            _require_same_directory(expected, os.fstat(directory_fd), name)
+            ready = True
+            yield
+        except BaseException as error:
+            if expected is not None:
                 try:
-                    _remove_verified_directory(name, parent_fd, expected)
+                    if ready:
+                        _remove_verified_directory(
+                            name, parent_fd, expected, directory_fd
+                        )
+                    else:
+                        # Rendering has not started: an empty directory can be
+                        # removed via the parent even when it cannot be opened.
+                        _rmdir_verified(name, parent_fd, expected)
                 except (OSError, RecursionError) as cleanup_error:
                     note = f"Cannot remove copy destination '{destination}': {cleanup_error}"
                     if not hasattr(error, "add_note"):  # Python 3.10
                         raise error from ScafTransactionError(note)
                     error.add_note(note)
-                raise
+            raise
         finally:
-            os.close(directory_fd)
+            if directory_fd is not None:
+                os.close(directory_fd)
+            if identity_fd is not None:
+                os.close(identity_fd)
     finally:
         os.close(parent_fd)
 
@@ -206,7 +225,7 @@ def stage_create(destination: Path, render: Callable[[Path], None]) -> None:
                 commit_create(staging_root, destination, parent_fd=parent_fd)
             except BaseException as error:
                 try:
-                    _remove_verified_directory(name, parent_fd, expected)
+                    _remove_verified_directory(name, parent_fd, expected, staging_fd)
                 except (OSError, RecursionError) as cleanup_error:
                     note = f"Cannot remove staging directory '{staging_root}': {cleanup_error}"
                     if not hasattr(error, "add_note"):  # Python 3.10
