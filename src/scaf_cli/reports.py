@@ -111,8 +111,13 @@ class StatusReport:
 
 
 def format_status(report: StatusReport) -> str:
+    def escape(value: str) -> str:
+        return value if value.isprintable() else repr(value)
+
     def format_lock(lock: Mapping[str, str]) -> str:
-        return f"{lock['repo']} — ref {lock['selected_ref']}, commit {lock['commit']}"
+        repo = escape(lock["repo"])
+        ref = escape(lock["selected_ref"])
+        return f"{repo} — ref {ref}, commit {lock['commit']}"
 
     lines = ["Scaf Status", f"Parent: {format_lock(report.parent)}", "", "Children:"]
     lines.extend(

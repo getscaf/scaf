@@ -122,7 +122,7 @@ def _require_no_case_alias(
 
 
 def read_snapshot(
-    root: Path, path: str, *, check_case: bool = False
+    root: Path, path: str, *, check_case: bool = False, root_fd: int | None = None
 ) -> FileSnapshot | None:
     """Read a regular managed path, or return None for an absent one.
 
@@ -130,6 +130,8 @@ def read_snapshot(
     descriptor walk avoids following retargeted project ancestors. All open
     entries are verified against their lstat results before use and the path is
     checked again before returning. This is not a lock for later operations.
+    With a borrowed root_fd, the caller owns the descriptor and must verify
+    that the named root still refers to it before using the result.
     When check_case is set for a newly managed path, reject aliases at each
     component, even if the exact spelling also exists.
     """
@@ -140,14 +142,18 @@ def read_snapshot(
     directory_flags = _DIRECTORY_FLAGS if check_case else _PARENT_FLAGS
 
     with ExitStack() as opened:
-        root_entry = root.lstat()
-        if not stat.S_ISDIR(root_entry.st_mode):
-            kind = "symlink" if stat.S_ISLNK(root_entry.st_mode) else "not a directory"
-            raise ScafValidationError(f"Unsafe project root: {kind}.")
-        root_fd = os.open(root, directory_flags)
-        opened.callback(os.close, root_fd)
-        pinned_root = os.fstat(root_fd)
-        _require_same_directory(root_entry, pinned_root, str(root))
+        pinned_root = None
+        if root_fd is None:
+            root_entry = root.lstat()
+            if not stat.S_ISDIR(root_entry.st_mode):
+                kind = (
+                    "symlink" if stat.S_ISLNK(root_entry.st_mode) else "not a directory"
+                )
+                raise ScafValidationError(f"Unsafe project root: {kind}.")
+            root_fd = os.open(root, directory_flags)
+            opened.callback(os.close, root_fd)
+            pinned_root = os.fstat(root_fd)
+            _require_same_directory(root_entry, pinned_root, str(root))
 
         parent_fd = root_fd
         ancestors = []
@@ -197,7 +203,8 @@ def read_snapshot(
                 pass
             else:
                 raise ScafValidationError("Missing path appeared during inspection.")
-        _require_same_directory(root.lstat(), pinned_root, str(root))
+        if pinned_root is not None:
+            _require_same_directory(root.lstat(), pinned_root, str(root))
         return snapshot
 
 

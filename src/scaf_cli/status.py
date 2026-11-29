@@ -5,7 +5,7 @@ from collections.abc import Mapping
 from pathlib import Path
 
 from .errors import ScafValidationError
-from .project_lock import project_lock
+from .project_lock import project_lock, require_project_lock
 from .reconciliation import matches_managed, read_snapshot
 from .recovery import recover_transactions
 from .reports import StatusReport
@@ -21,13 +21,16 @@ def status_project(project_root: Path) -> StatusReport:
     project_root = project_root.absolute()
     with project_lock(project_root):
         recover_transactions(project_root)
+        project = require_project_lock(project_root)
         state = load_locked_project_state(project_root)
         dependencies = state.manifest.get("dependencies", [])
         children = state.lock["children"]
         local_changes = []
         for managed in state.files:  # Loaded in path order.
             try:
-                current = read_snapshot(project_root, managed.path)
+                current = read_snapshot(
+                    project_root, managed.path, root_fd=project.root.fd
+                )
             except (ScafValidationError, OSError):
                 change = "unsafe or unreadable local path"
             else:
@@ -40,7 +43,7 @@ def status_project(project_root: Path) -> StatusReport:
             local_changes.append(f"{managed.path!r}: {change}")
 
         # The v1 manifest records classification patterns, not rendered matches.
-        return StatusReport(
+        report = StatusReport(
             parent=_source_summary(state.lock["parent"]),
             children=tuple(
                 {"name": child["name"], **_source_summary(children[child["name"]])}
@@ -53,3 +56,5 @@ def status_project(project_root: Path) -> StatusReport:
             ),
             local_changes=tuple(local_changes),
         )
+        project.validate()
+        return report

@@ -11,8 +11,11 @@ from support.copier_templates import create_copier_template
 from support.git_repositories import git
 from support.transaction_projects import fixture_project, put, snapshot
 
+from scaf_cli import reconciliation, status
 from scaf_cli.cli import main
+from scaf_cli.errors import ScafTransactionError
 from scaf_cli.project_lock import project_lock
+from scaf_cli.reports import format_status
 from scaf_cli.state_files import serialize_project_state
 from scaf_cli.status import status_project
 from scaf_cli.transactions import prepare_transaction
@@ -150,6 +153,60 @@ def test_status_reports_unsafe_paths_without_opening_either_sentinel(
     output = capsys.readouterr().out
     assert "'existing/update': unsafe" in output
     assert "'old.txt': unsafe" in output
+
+
+def test_status_rejects_root_replacement_without_reading_replacement_files(
+    tmp_path, monkeypatch
+):
+    root = tmp_path / "project"
+    root.mkdir()
+    fixture_project(root)
+    original_file = (root / "old.txt").stat()
+    replacement = tmp_path / "replacement"
+    replacement_file = put(replacement, "old.txt", b"wrong project", 0o640).stat()
+    original_load = status.load_locked_project_state
+    original_read = reconciliation.read_file_at
+    scanned = []
+
+    def load_then_replace(project_root):
+        state = original_load(project_root)
+        root.rename(tmp_path / "moved")
+        replacement.rename(root)
+        return state
+
+    def record_reads(parent_fd, name, entry):
+        scanned.append(entry)
+        return original_read(parent_fd, name, entry)
+
+    monkeypatch.setattr(status, "load_locked_project_state", load_then_replace)
+    monkeypatch.setattr(reconciliation, "read_file_at", record_reads)
+
+    with pytest.raises(ScafTransactionError, match="verify project lock"):
+        status_project(root)
+    assert any(os.path.samestat(entry, original_file) for entry in scanned)
+    assert not any(os.path.samestat(entry, replacement_file) for entry in scanned)
+
+
+def test_status_escapes_source_control_characters_only_in_formatted_output(tmp_path):
+    fixture_project(tmp_path)
+    lock_file = tmp_path / ".scaf/lock.yml"
+    lock = yaml.safe_load(lock_file.read_text())
+    repo = str(tmp_path / "local\nrepo")
+    ref = "selected\tref\x1b"
+    lock["parent"].update(repo=repo, selected_ref=ref)
+    lock_file.write_text(yaml.safe_dump(lock))
+
+    report = status_project(tmp_path)
+    assert report.parent["repo"] == repo
+    assert report.parent["selected_ref"] == ref
+    parent_row = next(
+        line
+        for line in format_status(report).splitlines()
+        if line.startswith("Parent:")
+    )
+    assert r"local\nrepo" in parent_row
+    assert r"selected\tref\x1b" in parent_row
+    assert report.parent["commit"] in parent_row
 
 
 def test_status_recovers_prepared_update_before_reporting(
