@@ -7,7 +7,7 @@ from copier import Worker
 from copier.errors import InvalidTypeError, UnsafeTemplateError, UserMessageError
 from copier.types import MISSING
 from copier.user_data import AnswersMap, Question
-from jinja2 import Environment, StrictUndefined
+from jinja2 import Environment, StrictUndefined, TemplateError
 from prompt_toolkit.validation import ValidationError
 from questionary import unsafe_prompt
 
@@ -81,8 +81,11 @@ class Copier81Compatibility:
                     if question.default is MISSING:
                         continue
                 if name in answers.init:
-                    answer = question.parse_answer(answers.init[name])
-                    question.validate_answer(answer)
+                    supplied = answers.init[name]
+                    answer = question.parse_answer(supplied)
+                    # Copier's validator parses its input itself (e.g. JSON text).
+                    if not question.validate_answer(supplied):
+                        raise ScafAnswerError(f"{label} is invalid")
                 elif worker.defaults or secret_default:
                     answer = question.get_default()
                     if answer is MISSING:
@@ -92,7 +95,12 @@ class Copier81Compatibility:
                         [question.get_questionary_structure()],
                         answers={name: question.get_default()},
                     )[name]
-            except (ValueError, InvalidTypeError, ValidationError) as error:
+            except (
+                ValueError,
+                InvalidTypeError,
+                ValidationError,
+                TemplateError,
+            ) as error:
                 raise ScafAnswerError(f"{label}: {error}") from error
             answers.user[name] = answer
         worker.answers = answers

@@ -415,3 +415,104 @@ def test_finalize_tasks_renders_without_executing(copier_template, tmp_path):
             DeferredTask(("echo", "world", "7"), {"STAGE": "task"}),
         )
     assert not stage.exists()
+
+
+@pytest.mark.parametrize(
+    ("expression", "files", "expected"),
+    [
+        (
+            "{% include 'included.jinja' %}",
+            {"included.jinja": "{{ token }}"},
+            "secret-value",
+        ),
+        (
+            "{% import 'macros.jinja' as tools with context %}{{ tools.show() }}",
+            {"macros.jinja": "{% macro show() %}{{ token }}{% endmacro %}"},
+            "secret-value",
+        ),
+        (
+            "{% from 'macros.jinja' import show with context %}{{ show() }}",
+            {"macros.jinja": "{% macro show() %}{{ token }}{% endmacro %}"},
+            "secret-value",
+        ),
+        ("{% extends 'base.jinja' %}", {"base.jinja": "{{ token }}"}, "secret-value"),
+    ],
+    ids=["include", "import", "from-import", "extends"],
+)
+def test_template_loading_mapping_is_not_stored_with_parent_secrets(
+    copier_template, expression, files, expected
+):
+    parent = copier_template(
+        {"token": {"secret": True, "default": "secret-value"}}, files
+    )
+    mapping = {"derived": expression, "visible": "ordinary"}
+    with parent_questions(parent, {}, True, False, False) as questions:
+        answers = evaluate_answer_mapping(
+            "python", mapping, questions.answers, questions.environment
+        )
+        inherited = mapped_secret_questions(
+            "python", mapping, questions.secret_questions, questions.environment
+        )
+        assert answers == {"derived": expected, "visible": "ordinary"}
+        assert storable_answers(answers, inherited) == {"visible": "ordinary"}
+        assert not mapped_secret_questions(
+            "python", mapping, frozenset(), questions.environment
+        )
+
+
+@pytest.mark.parametrize(
+    ("expression", "expected"),
+    [
+        ("#% if enabled\nselected\n#% endif", "selected\n"),
+        ("name  ## private note", "name"),
+        ("name #% literal\r\n", "name #% literal\r\n"),
+    ],
+    ids=["line-statement", "line-comment", "literal-prefix"],
+)
+def test_mapping_recognizes_configured_line_syntax(
+    copier_template, expression, expected
+):
+    parent = copier_template(
+        {
+            "_envops": {"line_statement_prefix": "#%", "line_comment_prefix": "##"},
+            "enabled": True,
+        }
+    )
+    with parent_questions(parent, {}, True, False, False) as questions:
+        assert evaluate_answer_mapping(
+            "python", {"value": expression}, questions.answers, questions.environment
+        ) == {"value": expected}
+
+
+def test_child_validator_checks_supplied_json_string(copier_template):
+    child = copier_template(
+        {
+            "setting": {
+                "type": "json",
+                "validator": "{% if setting == 'blocked' %}Blocked value{% endif %}",
+            }
+        }
+    )
+    assert resolve_child_answers("python", child, {"setting": '"allowed"'}) == {
+        "setting": "allowed"
+    }
+    with pytest.raises(ScafAnswerError, match="python.*setting.*Blocked value"):
+        resolve_child_answers("python", child, {"setting": '"blocked"'})
+
+
+@pytest.mark.parametrize("field", ["default", "when"])
+@pytest.mark.parametrize("owner", ["Parent", "Child 'python'"])
+def test_question_jinja_error_names_owner_and_question(copier_template, field, owner):
+    source = copier_template(
+        {
+            "setting": {
+                "type": "str",
+                field: "{{ 'text' | misspelled_filter }}",
+            }
+        }
+    )
+    with pytest.raises(ScafAnswerError, match=rf"{owner}.*setting.*misspelled_filter"):
+        if owner == "Parent":
+            collect_parent_answers(source, {}, True, False, False)
+        else:
+            resolve_child_answers("python", source, {})

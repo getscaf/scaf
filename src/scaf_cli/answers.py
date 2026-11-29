@@ -1,32 +1,51 @@
 from collections.abc import Iterator, Mapping
 
-from jinja2 import Environment, TemplateError, Undefined, meta
+from jinja2 import Environment, TemplateError, Undefined, meta, nodes
 
 from .errors import ScafAnswerError, ScafError
 
 
 def _uses_jinja(value: object, environment: Environment) -> bool:
-    return isinstance(value, str) and any(
+    if not isinstance(value, str):
+        return False
+    if any(
         marker in value
         for marker in (
             environment.variable_start_string,
             environment.block_start_string,
             environment.comment_start_string,
         )
+    ):
+        return True
+    prefixes = (environment.line_statement_prefix, environment.line_comment_prefix)
+    return any(prefix is not None and prefix in value for prefix in prefixes) and any(
+        kind in {"linestatement_begin", "linecomment_begin"}
+        for _, kind, _ in environment.lex(value)
     )
 
 
-def _referenced_variables(
-    label: str, source: str, environment: Environment
-) -> set[str]:
+def _mapping_references(
+    label: str, value: object, environment: Environment
+) -> tuple[set[str], bool] | None:
     try:
-        ast = environment.parse(source)
+        if not _uses_jinja(value, environment):
+            return None
+        ast = environment.parse(value)
         # A parent answer can shadow an environment global (e.g. range).
         # Include those names in the analysis so secret shadowing is tracked.
         introspection = environment.overlay()
         introspection.globals = {}
         ast.set_environment(introspection)
-        return meta.find_undeclared_variables(ast)
+        loads_template = (
+            next(
+                ast.find_all(
+                    (nodes.Include, nodes.Import, nodes.FromImport, nodes.Extends)
+                ),
+                None,
+            )
+            is not None
+        )
+        return meta.find_undeclared_variables(ast), loads_template
     except TemplateError as error:
         raise ScafAnswerError(f"{label} has invalid Jinja: {error.message}") from error
 
@@ -58,15 +77,19 @@ def evaluate_answer_mapping(
     allowed = parent_answers.keys() | environment.globals.keys()
     result: dict[str, object] = {}
     for name, value in mapping.items():
-        if not _uses_jinja(value, environment):
-            result[name] = value
-            continue
         label = f"Child {child_name!r} answer {name!r}"
         try:
-            unknown = _referenced_variables(label, value, environment) - allowed
+            references = _mapping_references(label, value, environment)
+            if references is None:
+                result[name] = value
+                continue
+            names, _ = references
+            unknown = names - allowed
             if unknown:
-                names = ", ".join(sorted(unknown))
-                raise ScafAnswerError(f"{label} uses unknown variables: {names}")
+                unknown_names = ", ".join(sorted(unknown))
+                raise ScafAnswerError(
+                    f"{label} uses unknown variables: {unknown_names}"
+                )
             source = _exact_expression(value, environment)
             if source is not None:
                 expression = environment.compile_expression(
@@ -94,15 +117,17 @@ def mapped_secret_questions(
 ) -> frozenset[str]:
     if not parent_secret:
         return frozenset()
-    return frozenset(
-        name
-        for name, value in mapping.items()
-        if _uses_jinja(value, environment)
-        and parent_secret
-        & _referenced_variables(
+    derived = set()
+    for name, value in mapping.items():
+        references = _mapping_references(
             f"Child {child_name!r} answer {name!r}", value, environment
         )
-    )
+        if references is not None:
+            names, loads_template = references
+            # Loaded templates can reference parent secrets outside the inline AST.
+            if loads_template or parent_secret & names:
+                derived.add(name)
+    return frozenset(derived)
 
 
 def storable_value(label: str, value: object) -> object:
