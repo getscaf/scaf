@@ -876,6 +876,33 @@ def test_update_transaction_prepares_before_writes_and_honors_commit_marker(
         assert (project / "file").read_text() == "new"
 
 
+def test_interrupted_update_reports_exit_130_and_recovers_on_status(
+    tmp_path, monkeypatch, capsys
+):
+    parent = make_parent(tmp_path / "parent", files={"file": "old"})
+    project = create_project(parent, monkeypatch)
+    commit_files(parent, {"template/file": "new"}, "Refresh file")
+    before = snapshot(project)
+    capsys.readouterr()
+
+    def interrupt():
+        raise KeyboardInterrupt
+
+    failing = FailingFileOps(
+        transaction_fs.file_ops, after=("replace", "/file", interrupt)
+    )
+    monkeypatch.setattr(transaction_fs, "file_ops", failing)
+
+    assert main(["update"]) == 130
+    assert capsys.readouterr().err == "scaf: interrupted\n"
+    assert (project / "file").read_text() == "new"
+    (journal,) = (project / ".scaf/transactions").glob("*.prepared")
+
+    assert main(["status"]) == 0
+    assert not journal.exists()
+    assert snapshot(project) == before
+
+
 @pytest.mark.parametrize("args", [["update", "--child", "tool"], ["eject"]])
 def test_unsupported_commands_are_argparse_usage_errors(args, capsys):
     with pytest.raises(SystemExit) as error:

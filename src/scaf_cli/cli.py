@@ -60,8 +60,8 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    parser = build_parser()
     try:
+        parser = build_parser()
         invocation = normalize_legacy_argv(sys.argv[1:] if argv is None else argv)
         args = parser.parse_args(invocation.argv)
         if args.upgrade or args.uninstall:
@@ -99,6 +99,9 @@ def main(argv: Sequence[str] | None = None) -> int:
             update_project(Path.cwd(), args.vcs_ref)
         elif args.command == "status":
             print(format_status(status_project(Path.cwd())))
+    except KeyboardInterrupt:
+        print("scaf: interrupted", file=sys.stderr)
+        return 130
     except ScafError as error:
         print(f"{type(error).__name__}: {error}", file=sys.stderr)
         return 2
