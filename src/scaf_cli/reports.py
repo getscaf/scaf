@@ -136,8 +136,8 @@ def format_status(report: StatusReport) -> str:
     lines.extend(
         (
             "",
-            f"Excluded patterns: {report.excluded_count}",
-            f"Suppressed patterns: {report.suppressed_count}",
+            f"Excluded files: {report.excluded_count}",
+            f"Suppressed files: {report.suppressed_count}",
             "",
             "Local changes (potential update conflicts):",
         )

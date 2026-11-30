@@ -79,6 +79,9 @@ compose:
             "README.md": Owner("render", ("parent",)),
         },
         files,
+        classifications={
+            "tools": {"excluded": ("excluded/a.txt",), "suppressed": ("tools.bin",)}
+        },
     )
     write_candidate(tmp_path, MappingProxyType(files), state)
     return tmp_path, state
@@ -122,6 +125,9 @@ def test_state_serializes_normalized_manifest_and_canonical_locks(candidate):
                 "context": ["**/*.md"],
             }
         ],
+        "classifications": {
+            "tools": {"excluded": ["excluded/a.txt"], "suppressed": ["tools.bin"]}
+        },
         "compose": {
             "README.md": {"strategy": "render"},
             "notes.md": {
@@ -166,7 +172,13 @@ def test_manifest_serializes_resolver_child_locator(
     with ResolutionWorkspace(root / "workspace") as workspace:
         child = workspace.resolve(manifest.dependencies[0].repo, None, root)
         state = build_project_state(
-            manifest, parent, {"tools": child}, {"parent": {}, "tools": {}}, {}, {}
+            manifest,
+            parent,
+            {"tools": child},
+            {"parent": {}, "tools": {}},
+            {},
+            {},
+            classifications={"tools": {"excluded": (), "suppressed": ()}},
         )
         write_candidate(root, {}, state)
 
@@ -351,7 +363,13 @@ def test_parent_only_lock_writes_empty_children(tmp_path):
         COMMIT,
     )
     state = build_project_state(
-        parse_manifest("{}", "1.26.2"), parent, {}, {"parent": {}}, {}, {}
+        parse_manifest("{}", "1.26.2"),
+        parent,
+        {},
+        {"parent": {}},
+        {},
+        {},
+        classifications={},
     )
     write_candidate(tmp_path, {}, state)
     assert (

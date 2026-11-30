@@ -355,5 +355,6 @@ def build_compose_candidate(analysis: CompositionAnalysis) -> ComposeCandidate:
         analysis.storable_answers,
         ownership,
         files,
+        classifications=analysis.classifications,
     )
     return ComposeCandidate(analysis, files, state)

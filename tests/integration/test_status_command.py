@@ -8,7 +8,7 @@ from shutil import rmtree
 import pytest
 import yaml
 from support.copier_templates import create_copier_template
-from support.git_repositories import git
+from support.git_repositories import commit_files, git
 from support.transaction_projects import fixture_project, put, snapshot
 
 from scaf_cli import status, transaction_fs
@@ -24,8 +24,9 @@ from scaf_cli.transactions import prepare_transaction
 @pytest.mark.filterwarnings(
     "ignore:GitWildMatchPattern .* is deprecated:DeprecationWarning:pathspec"
 )
-def test_status_reports_stored_locks_and_ownership_offline(
-    tmp_path, isolate_git_config, monkeypatch, capsys
+@pytest.mark.parametrize("after_update", [False, True], ids=["create", "update"])
+def test_status_reports_stored_locks_ownership_and_file_counts_offline(
+    tmp_path, isolate_git_config, monkeypatch, capsys, after_update
 ):
     zebra = create_copier_template(
         tmp_path / "zebra",
@@ -67,6 +68,11 @@ def test_status_reports_stored_locks_and_ownership_offline(
         "stored-answer-sentinel"
         in (tmp_path / "project/.scaf/answers/parent.yml").read_text()
     )
+    monkeypatch.chdir(tmp_path / "project")
+    if after_update:
+        commits[1] = commit_files(zebra, {"discard/c.txt": "excluded c"}, "Add output")
+        assert main(["update"]) == 0
+        capsys.readouterr()
     for repo in (parent, zebra, alpha):
         rmtree(repo)
 
@@ -74,7 +80,6 @@ def test_status_reports_stored_locks_and_ownership_offline(
         pytest.fail("Status must not spawn subprocesses")
 
     monkeypatch.setattr(subprocess, "Popen", fail_on_process)
-    monkeypatch.chdir(tmp_path / "project")
     assert main(["status"]) == 0
     output = capsys.readouterr()
     assert not output.err
@@ -88,10 +93,10 @@ def test_status_reports_stored_locks_and_ownership_offline(
     assert report.parent["selected_ref"] == "main"
     assert [child["selected_ref"] for child in report.children] == ["HEAD", "v2.0.0"]
     assert report.owner_counts == {"parent": 1, "child": 1}
-    # The v1 snapshot stores rules rather than the inventory of matches.
-    assert (report.excluded_count, report.suppressed_count) == (1, 2)
-    assert "Excluded patterns: 1" in output.out
-    assert "Suppressed patterns: 2" in output.out
+    excluded_count = 3 if after_update else 2
+    assert (report.excluded_count, report.suppressed_count) == (excluded_count, 1)
+    assert f"Excluded files: {excluded_count}" in output.out
+    assert "Suppressed files: 1" in output.out
     assert report.local_changes == ()
 
 

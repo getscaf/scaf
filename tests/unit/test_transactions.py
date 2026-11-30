@@ -582,6 +582,7 @@ def with_child(base, child):
         manifest={
             **base.manifest,
             "dependencies": [{"name": child, "repo": "repo"}],
+            "classifications": {child: {"excluded": [], "suppressed": []}},
         },
         lock={**base.lock, "children": {child: base.lock["parent"]}},
         answers={**base.answers, child: {"retained": child}},

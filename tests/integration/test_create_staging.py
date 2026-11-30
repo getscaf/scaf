@@ -28,6 +28,7 @@ def _render(root):
         {"parent": {}},
         {"bin/tool": Owner("parent", ("parent",))},
         files,
+        classifications={},
     )
     staging.write_candidate(root, files, state)
 

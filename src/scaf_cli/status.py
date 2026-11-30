@@ -42,7 +42,7 @@ def status_project(project_root: Path) -> StatusReport:
                     continue
             local_changes.append(f"{managed.path!r}: {change}")
 
-        # The v1 manifest records classification patterns, not rendered matches.
+        classifications = state.manifest["classifications"].values()
         report = StatusReport(
             parent=_source_summary(state.lock["parent"]),
             children=tuple(
@@ -50,10 +50,8 @@ def status_project(project_root: Path) -> StatusReport:
                 for child in dependencies
             ),
             owner_counts=dict(Counter(managed.owner for managed in state.files)),
-            excluded_count=sum(len(child.get("exclude", ())) for child in dependencies),
-            suppressed_count=sum(
-                len(child.get("suppress", ())) for child in dependencies
-            ),
+            excluded_count=sum(len(child["excluded"]) for child in classifications),
+            suppressed_count=sum(len(child["suppressed"]) for child in classifications),
             local_changes=tuple(local_changes),
         )
         project.validate()

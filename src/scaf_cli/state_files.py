@@ -62,6 +62,7 @@ def yaml_values_equal(left: object, right: object) -> bool:
 
 _SCHEMA_VERSION = 1
 _OWNER_KINDS = ("parent", "child", "render", "concat", "prefer")
+_CLASSIFICATION_KINDS = ("excluded", "suppressed")
 
 
 @dataclass(frozen=True)
@@ -96,6 +97,7 @@ def _manifest_snapshot(
     manifest: ComposeManifest,
     parent: ResolvedSource,
     children: Mapping[str, ResolvedSource],
+    classifications: Mapping[str, Mapping[str, tuple[str, ...]]],
 ) -> dict:
     snapshot = {
         "schema_version": _SCHEMA_VERSION,
@@ -116,6 +118,13 @@ def _manifest_snapshot(
         )
         dependencies.append(dependency)
     snapshot["dependencies"] = dependencies
+    snapshot["classifications"] = {
+        child.name: {
+            kind: sorted(classifications[child.name][kind])
+            for kind in _CLASSIFICATION_KINDS
+        }
+        for child in manifest.dependencies
+    }
     compose = {}
     for path, rule in sorted(manifest.compose.items()):
         fields = {"strategy": rule.strategy}
@@ -150,6 +159,8 @@ def build_project_state(
     answers: Mapping[str, Mapping[str, object]],
     ownership: Mapping[str, Owner],
     files: Mapping[str, FileRecord],
+    *,
+    classifications: Mapping[str, Mapping[str, tuple[str, ...]]],
 ) -> ProjectState:
     """Snapshot accepted inventories; `answers` must already exclude all secrets."""
     managed = []
@@ -168,7 +179,7 @@ def build_project_state(
             )
         )
     return ProjectState(
-        manifest=_manifest_snapshot(manifest, parent, children),
+        manifest=_manifest_snapshot(manifest, parent, children, classifications),
         lock={
             "schema_version": _SCHEMA_VERSION,
             "parent": _source_lock(parent),
@@ -360,6 +371,26 @@ def _load_files(read: Callable[[str], str]) -> tuple[ManagedFileState, ...]:
     return tuple(sorted(managed, key=lambda row: row.path))
 
 
+def _validate_classifications(data: object, names: set[str]) -> None:
+    if not isinstance(data, dict) or data.keys() != names:
+        raise ScafValidationError("Invalid classifications in .scaf/manifest.yml")
+    for child in data.values():
+        if not isinstance(child, dict) or child.keys() != set(_CLASSIFICATION_KINDS):
+            raise ScafValidationError("Invalid classifications in .scaf/manifest.yml")
+        for paths in child.values():
+            if (
+                not isinstance(paths, list)
+                or any(
+                    normalize_relative_path(path, "classified path") != path
+                    for path in paths
+                )
+                or len(set(paths)) != len(paths)
+            ):
+                raise ScafValidationError(
+                    "Invalid classified paths in .scaf/manifest.yml"
+                )
+
+
 def deserialize_project_state(read: Callable[[str], str]) -> ProjectState:
     """Decode state using a reader for paths relative to the metadata directory."""
     manifest = _load_mapping(read, "manifest.yml")
@@ -369,13 +400,14 @@ def deserialize_project_state(read: Callable[[str], str]) -> ProjectState:
     manifest_body = {
         key: value
         for key, value in manifest.items()
-        if key not in {"schema_version", "parent"}
+        if key not in {"schema_version", "parent", "classifications"}
     }
     try:
         parsed = parse_manifest(yaml.safe_dump(manifest_body), __version__)
     except ScafValidationError as error:
         raise ScafValidationError(f"Invalid .scaf/manifest.yml: {error}") from error
     names = {dependency.name for dependency in parsed.dependencies}
+    _validate_classifications(manifest.get("classifications"), names)
     lock = _load_mapping(read, "lock.yml")
     _validate_source(lock.get("parent"), ".scaf/lock.yml parent", locked=True)
     children = lock.get("children")

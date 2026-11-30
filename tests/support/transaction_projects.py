@@ -57,6 +57,7 @@ def state(label, *files):
             "schema_version": 1,
             "parent": {"repo": "repo", "requested_ref": label},
             "dependencies": [],
+            "classifications": {},
             "compose": {},
         },
         {

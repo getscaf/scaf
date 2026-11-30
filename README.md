@@ -79,7 +79,8 @@ scaf status
 - Run `update` and `status` from a composed project root. `update` renders and
   reconciles the whole graph. Without rendering, `status` shows locked sources,
   managed-file counts by owner, locally changed or missing managed paths, and
-  counts of exclude and suppress patterns (not counts of matched files).
+  counts of excluded and suppressed child output files from the last successful
+  create or update.
   `status` takes an exclusive lock, creating `.scaf/scaf.lock` if needed, and
   may recover or clean up an existing transaction journal before reporting.
 
