@@ -103,6 +103,10 @@ python3Packages.buildPythonApplication {
   # Mirrors the runtime dependencies from requirements-runtime.in.
   dependencies = with python3Packages; [
     copier81
+    pathspec
+    plumbum
+    questionary
+    prompt-toolkit
     jinja316
     packaging
     pyyaml
