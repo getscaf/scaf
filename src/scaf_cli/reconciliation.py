@@ -21,7 +21,7 @@ from .paths import (
     reserved_project_namespace,
 )
 from .state_files import ManagedFileState, ProjectState
-from .transaction_fs import Directory, FileSnapshot, open_project_root, same_file
+from .transaction_fs import Directory, FileSnapshot, open_project_root
 
 
 @dataclass(frozen=True)
@@ -56,6 +56,14 @@ ReconciliationOperation = (
 class ReconciliationPlan:
     operations: tuple[ReconciliationOperation, ...]
     result_state: ProjectState
+
+
+def _same_managed_file(left: FileSnapshot | None, right: FileSnapshot) -> bool:
+    return (
+        left is not None
+        and left.content == right.content
+        and normalized_file_mode(left.mode) == normalized_file_mode(right.mode)
+    )
 
 
 def matches_managed(snapshot: FileSnapshot, managed: ManagedFileState) -> bool:
@@ -145,7 +153,7 @@ def _plan_path(
         assert candidate is not None and candidate_state is not None
         if current is None:
             return WriteOperation(path, candidate)
-        if same_file(current, candidate):
+        if _same_managed_file(current, candidate):
             return StateOnlyOperation(path, candidate_state)
         raise ScafValidationError("Would overwrite a different unmanaged file.")
 
@@ -158,7 +166,7 @@ def _plan_path(
         raise ScafValidationError("Changed locally, deleted in template.")
 
     assert candidate_state is not None
-    if same_file(current, candidate):
+    if _same_managed_file(current, candidate):
         return StateOnlyOperation(path, candidate_state)
     if current_matches:
         return WriteOperation(path, candidate)

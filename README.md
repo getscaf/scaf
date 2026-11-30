@@ -129,7 +129,9 @@ and changes tasks make to managed output show up as local edits.
 Scaf owns `.scaf/`. It records the effective manifest and requested refs,
 resolved commits, non-secret parent and child answers, and managed file owners,
 content hashes and modes. Do not edit this metadata by hand. Transaction
-journals make interrupted updates recoverable by Scaf.
+journals make interrupted updates recoverable by Scaf. If a managed file's
+bytes or exact permissions match neither the journal's before nor after
+snapshot, recovery stops and keeps the journal rather than overwriting it.
 
 Use `scaf update`, not `copier update`, for Compose projects. Scaf preserves
 local edits when the template hasn't changed those files, refuses incompatible

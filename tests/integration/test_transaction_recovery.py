@@ -80,25 +80,6 @@ def test_restart_rollback_preserves_conflicting_files(tmp_path, path, content, m
             assert (target.read_bytes(), target.stat().st_mode) == original
 
 
-def test_restart_rollback_ignores_non_executable_permission_changes(tmp_path):
-    previous, plan = fixture_project(tmp_path)
-    with project_lock(tmp_path):
-        transaction = prepare_transaction(tmp_path, plan, previous)
-        # Match the candidate on one path and the backup on the other,
-        # except for permissions that Git does not track.
-        put(tmp_path, "existing/update", b"replacement", 0o664)
-        old = tmp_path / "old.txt"
-        old.chmod(0o644)
-        inode = old.stat().st_ino
-        recover_transactions(tmp_path)
-
-    assert not transaction.journal_root.exists()
-    restored = tmp_path / "existing/update"
-    assert restored.read_bytes() == b"old bytes"
-    assert restored.stat().st_mode & 0o777 == 0o751
-    assert old.stat().st_ino == inode
-
-
 def test_restart_rollback_does_not_rewrite_files_already_at_before_state(tmp_path):
     previous, plan = fixture_project(tmp_path)
     paths = [tmp_path / path for path in snapshot(tmp_path)]
@@ -199,7 +180,8 @@ with project_lock(root):
     assert os.stat(lock).st_ino == inode
 
 
-def test_recovery_restores_real_commit_killed_between_unlink_and_fsync(tmp_path):
+@pytest.mark.parametrize("tighten", [False, True], ids=["restore", "tightened-mode"])
+def test_status_recovers_interrupted_commit_only_if_mode_matches(tmp_path, tighten):
     previous, plan = fixture_project(tmp_path)
     original = snapshot(tmp_path)
     with project_lock(tmp_path):
@@ -233,11 +215,31 @@ with project_lock(root):
     assert killed.returncode == -signal.SIGKILL
     assert transaction.journal_root.is_dir()
     assert not (tmp_path / "old.txt").exists()
-    assert (tmp_path / "existing/update").read_bytes() == b"replacement"
-    with project_lock(tmp_path):
-        recover_transactions(tmp_path)
-    assert snapshot(tmp_path) == original
-    assert not transaction.journal_root.exists()
+    target = tmp_path / "existing/update"
+    assert target.read_bytes() == b"replacement"
+    if tighten:
+        target.chmod(0o600)
+    interrupted = snapshot(tmp_path)
+
+    status = subprocess.run(
+        [sys.executable, "-m", "scaf_cli", "status"],
+        cwd=tmp_path,
+        check=False,
+        timeout=8,
+        capture_output=True,
+        text=True,
+    )
+    if tighten:
+        assert status.returncode == 2, status.stderr
+        assert "existing/update" in status.stderr
+        assert "neither the original nor the candidate" in status.stderr
+        assert "replacement" not in status.stderr
+        assert transaction.journal_root.is_dir()
+        assert snapshot(tmp_path) == interrupted
+    else:
+        assert status.returncode == 0, status.stderr
+        assert snapshot(tmp_path) == original
+        assert not transaction.journal_root.exists()
 
 
 @pytest.mark.parametrize(

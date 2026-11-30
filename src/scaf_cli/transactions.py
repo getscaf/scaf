@@ -30,7 +30,12 @@ from .transaction_fs import (
     open_project_root,
     require_kind,
 )
-from .transaction_operations import apply_operation, restore_operation, verify_operation
+from .transaction_operations import (
+    apply_operation,
+    check_restore_operation,
+    restore_operation,
+    verify_operation,
+)
 from .transaction_state import candidate_state, capture_live_state
 
 
@@ -298,6 +303,10 @@ def _rollback(
     progress: Progress | None,
 ) -> None:
     _validate_location(project, transactions, directory)
+    # Refuse a managed file conflict before changing any path. Each operation
+    # still rechecks its target immediately before restoring it.
+    for op in journal.operations:
+        check_restore_operation(project.root, op, progress)
     for op in reversed(journal.operations):
         _validate_location(project, transactions, directory)
         restore_operation(project.root, journal.identifier, op, progress)

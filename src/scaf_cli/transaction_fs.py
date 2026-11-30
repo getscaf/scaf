@@ -7,7 +7,6 @@ from collections.abc import Iterator
 from contextlib import ExitStack, contextmanager, nullcontext
 from dataclasses import dataclass, field
 from functools import partial
-from operator import eq
 from pathlib import Path
 from typing import Literal
 
@@ -15,7 +14,6 @@ from .errors import ScafTransactionError, ScafValidationError
 from .managed_paths import (
     DIRECTORY_FLAGS,
     PARENT_FLAGS,
-    normalized_file_mode,
     require_same_directory,
     rmdir_verified,
 )
@@ -25,14 +23,6 @@ from .managed_paths import (
 class FileSnapshot:
     content: bytes
     mode: int
-
-
-def same_file(left: FileSnapshot | None, right: FileSnapshot | None) -> bool:
-    if left is None or right is None:
-        return left is right
-    return left.content == right.content and normalized_file_mode(
-        left.mode
-    ) == normalized_file_mode(right.mode)
 
 
 def _check_file_unchanged(expected: os.stat_result, actual: os.stat_result) -> None:
@@ -337,11 +327,9 @@ class Directory:
         *,
         exact_name: bool = False,
         check_case: bool = False,
-        managed: bool = False,
     ) -> None:
         self.verify_binding()
-        matches = same_file if managed else eq
-        if not matches(self.snapshot(name, exact_name=exact_name), expected):
+        if self.snapshot(name, exact_name=exact_name) != expected:
             raise ScafValidationError(f"Target {str(self.path / name)!r} changed.")
         if check_case:
             _require_no_case_alias(self.fd, name)
@@ -396,7 +384,6 @@ class Directory:
         progress: Progress | None = None,
         before: FileSnapshot | None = None,
         exact_name: bool = False,
-        managed: bool = False,
     ) -> None:
         """Create a new journal file, or durably replace a live file via its sibling."""
         path = self.path / name
@@ -428,7 +415,6 @@ class Directory:
                     before,
                     exact_name=exact_name,
                     check_case=True,
-                    managed=managed,
                 )
                 file_ops.replace(scratch, name, dir_fd=self.fd, path=path)
                 if progress is not None:
@@ -443,12 +429,11 @@ class Directory:
         *,
         progress: Progress | None = None,
         exact_name: bool = False,
-        managed: bool = False,
     ) -> None:
         with describe("delete file", self.path / name):
             if progress is not None:
                 progress.record_parent(self, name)
-            self.expect_file(name, before, exact_name=exact_name, managed=managed)
+            self.expect_file(name, before, exact_name=exact_name)
             self.unlink(name, progress=progress)
 
     def unlink(self, name: str, *, progress: Progress | None = None) -> None:
@@ -516,6 +501,19 @@ def remove_scratch(directory: Directory, name: str, progress: Progress | None) -
         directory.unlink(name)
 
 
+def require_restorable(
+    current: FileSnapshot | None,
+    before: FileSnapshot | None,
+    after: FileSnapshot | None,
+) -> None:
+    # Unlike reconciliation against managed state, journal snapshots record the
+    # exact permissions. A mode-only edit is not a recognizable journal write.
+    if current != before and current != after:
+        raise ScafValidationError(
+            "File matches neither the original nor the candidate state."
+        )
+
+
 def restore_file(
     directory: Directory,
     name: str,
@@ -526,7 +524,6 @@ def restore_file(
     *,
     exact_name: bool = False,
     alternate: str | None = None,
-    managed: bool = False,
 ) -> None:
     """Undo only a recognizable after-state; never infer mutations in live rollback."""
     with describe("restore file", directory.path / name):
@@ -537,19 +534,15 @@ def restore_file(
                 remove_scratch(directory, scratch, progress)
                 return
         _require_no_case_alias(directory.fd, name, alternate=alternate)
-        remove_scratch(directory, scratch, progress)
         current = directory.snapshot(name, exact_name=exact_name)
-        matches = same_file if managed else eq
-        if matches(current, before):
+        require_restorable(current, before, after)
+        remove_scratch(directory, scratch, progress)
+        if current == before:
             # May already be restored by an interrupted rollback whose last
             # directory update was not yet durable.
             directory.sync()
-        elif not matches(current, after):
-            raise ScafValidationError(
-                "File matches neither the original nor the candidate state."
-            )
         elif before is None:
-            directory.delete_file(name, after, exact_name=exact_name, managed=managed)
+            directory.delete_file(name, after, exact_name=exact_name)
         else:
             directory.write(
                 name,
@@ -557,5 +550,4 @@ def restore_file(
                 scratch=scratch,
                 before=after,
                 exact_name=exact_name,
-                managed=managed,
             )

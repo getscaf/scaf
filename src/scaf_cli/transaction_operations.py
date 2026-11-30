@@ -8,6 +8,7 @@ from .transaction_fs import (
     Progress,
     describe,
     require_kind,
+    require_restorable,
     restore_file,
     scratch_name,
 )
@@ -27,17 +28,16 @@ def apply_operation(
                     raise ScafValidationError("Directory target is no longer absent.")
                 parent.mkdir(name, 0o777, progress)
             elif op.kind == "write":
-                parent.expect_file(name, op.backup, managed=True)
+                parent.expect_file(name, op.backup)
                 parent.write(
                     name,
                     op.candidate,
                     scratch=scratch_name(identifier, op.number),
                     progress=progress,
                     before=op.backup,
-                    managed=True,
                 )
             else:
-                parent.delete_file(name, op.backup, progress=progress, managed=True)
+                parent.delete_file(name, op.backup, progress=progress)
 
 
 def verify_operation(root: Directory, op: Operation, progress: Progress) -> None:
@@ -54,7 +54,26 @@ def verify_operation(root: Directory, op: Operation, progress: Progress) -> None
                 require_same_directory(progress.created[path], entry, name)
                 parent.verify_binding()
             else:
-                parent.expect_file(name, op.candidate, managed=True)
+                parent.expect_file(name, op.candidate)
+
+
+def check_restore_operation(
+    root: Directory, op: Operation, progress: Progress | None
+) -> None:
+    path = root.path / op.path
+    if op.kind == "mkdir" or (progress is not None and path not in progress.mutated):
+        return
+    with describe("check rollback for managed path", path):
+        with root.parent(op.path, check_case=op.backup is None) as (parent, name):
+            if parent is None:
+                if op.backup is not None or progress is not None:
+                    raise ScafValidationError("Managed ancestor is missing.")
+                return
+            if progress is not None:
+                progress.require_parent(parent, name)
+            parent.verify_binding()
+            require_restorable(parent.snapshot(name), op.backup, op.candidate)
+            parent.verify_binding()
 
 
 def restore_operation(
@@ -84,7 +103,6 @@ def restore_operation(
                     op.candidate,
                     scratch,
                     progress,
-                    managed=True,
                 )
                 return
             entry = require_kind(parent, name, is_directory=True)
