@@ -2,7 +2,7 @@
 
 import secrets
 from collections.abc import Iterator
-from contextlib import ExitStack, contextmanager
+from contextlib import closing, contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -235,9 +235,8 @@ def _validate_location(
 def commit_transaction(transaction: PreparedTransaction) -> None:
     with (
         _open_prepared(transaction) as (project, transactions, directory, journal),
-        ExitStack() as leases,
+        closing(Progress(lease_directories=True)) as progress,
     ):
-        progress = Progress(leases)
         terminal = f"{journal.identifier}.committed"
         try:
             for op in journal.operations:
@@ -256,6 +255,7 @@ def commit_transaction(transaction: PreparedTransaction) -> None:
                 error, project, transactions, directory, journal, progress
             )
         # A successfully renamed marker is terminal even if this sync fails.
+        progress.close()
         transactions.sync()
         transactions.remove_tree(terminal)
 
@@ -315,5 +315,7 @@ def _rollback(
     _validate_location(project, transactions, directory)
     terminal = f"{journal.identifier}.aborted"
     transactions.rename(directory, terminal)
+    if progress is not None:
+        progress.close()
     transactions.sync()
     transactions.remove_tree(terminal)

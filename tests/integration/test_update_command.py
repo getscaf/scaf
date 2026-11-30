@@ -2,6 +2,7 @@ import hashlib
 import json
 import os
 import stat
+import subprocess
 import sys
 import tempfile
 from datetime import date
@@ -86,6 +87,40 @@ def test_update_after_checkout_with_different_umask(tmp_path, monkeypatch, capsy
     assert all(
         row["mode"] == 0o644 for row in json.loads(state_path.read_text())["files"]
     )
+
+
+def test_update_touches_more_directories_than_open_file_limit(tmp_path, monkeypatch):
+    parent = make_parent(tmp_path / "parent")
+    project = create_project(parent, monkeypatch)
+    additions = {f"dir-{index:03}/file": "new" for index in range(96)}
+    commit_files(
+        parent,
+        {f"template/{path}": body for path, body in additions.items()},
+        "Add files in many directories",
+    )
+
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            """
+import resource
+from scaf_cli.cli import main
+
+_, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+resource.setrlimit(resource.RLIMIT_NOFILE, (64, hard))
+raise SystemExit(main(['update']))
+""",
+        ],
+        cwd=project,
+        check=False,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert result.returncode == 0, result.stderr
+    assert all((project / path).read_text() == body for path, body in additions.items())
+    assert not list((project / ".scaf/transactions").iterdir())
 
 
 def test_update_does_not_replace_unchanged_managed_files(tmp_path, monkeypatch):

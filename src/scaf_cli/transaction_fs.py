@@ -159,32 +159,48 @@ def open_project_root(
         os.close(fd)
 
 
+_DIRECTORY_LEASE_LIMIT = 16
+
+
 @dataclass
 class Progress:
-    leases: ExitStack | None = None
+    lease_directories: bool = False
     # Target syscalls that returned successfully, even if the following fsync failed.
     mutated: set[Path] = field(default_factory=set)
     created: dict[Path, os.stat_result] = field(default_factory=dict)
     parents: dict[Path, tuple[tuple[int, int], ...]] = field(default_factory=dict)
     scratch: set[Path] = field(default_factory=set)
-    _pinned: set[tuple[int, int]] = field(default_factory=set)
+    _identities: dict[Path, tuple[int, int]] = field(default_factory=dict)
+    _leases: dict[tuple[int, int], int] = field(default_factory=dict)
 
     def needs_restore(self, target: Path, scratch: str) -> bool:
         return target in self.mutated or target.with_name(scratch) in self.scratch
 
     def record_parent(self, directory: "Directory", name: str) -> None:
-        for ancestor in directory.chain():
-            self.pin(ancestor)
-        self.parents[directory.path / name] = directory.identity()
+        self.parents[directory.path / name] = tuple(
+            self.record_directory(ancestor) for ancestor in directory.chain()
+        )
 
-    def pin(self, directory: "Directory") -> None:
-        if self.leases is None:
-            return
+    def record_directory(self, directory: "Directory") -> tuple[int, int]:
         identity = directory.inode()
-        if identity not in self._pinned:
-            # Prevent recycling of an identity before final verification.
-            self.leases.callback(os.close, os.dup(directory.fd))
-            self._pinned.add(identity)
+        if self._identities.setdefault(directory.path, identity) != identity:
+            raise ScafTransactionError(
+                f"Ancestor identity changed for {str(directory.path)!r}."
+            )
+        if self.lease_directories:
+            # Keep recent directories pinned against inode recycling. Evicted
+            # directories must still match their recorded identity on reopen.
+            fd = self._leases.pop(identity, None)
+            if fd is None:
+                if len(self._leases) == _DIRECTORY_LEASE_LIMIT:
+                    os.close(self._leases.pop(next(iter(self._leases))))
+                fd = os.dup(directory.fd)
+            self._leases[identity] = fd
+        return identity
+
+    def close(self) -> None:
+        while self._leases:
+            os.close(self._leases.popitem()[1])
 
     def require_parent(self, directory: "Directory", name: str) -> None:
         path = directory.path / name
@@ -359,7 +375,7 @@ class Directory:
                     require_same_directory(
                         progress.created[created.path], os.fstat(created.fd), name
                     )
-                    progress.pin(created)
+                    progress.record_directory(created)
                 created.sync()
             self.sync()
 
