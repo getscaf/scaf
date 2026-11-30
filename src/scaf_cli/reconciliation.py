@@ -280,10 +280,10 @@ def _plan_path(
         raise ScafValidationError("Changed locally, deleted in template.")
 
     assert candidate_state is not None
+    if same_file(current, candidate):
+        return StateOnlyOperation(path, candidate_state)
     if current_matches:
         return WriteOperation(path, candidate)
-    if current is not None and same_file(current, candidate):
-        return StateOnlyOperation(path, candidate_state)
     if matches_managed(candidate, previous):
         retained = replace(
             candidate_state,

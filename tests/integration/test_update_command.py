@@ -88,6 +88,24 @@ def test_update_after_checkout_with_different_umask(tmp_path, monkeypatch, capsy
     )
 
 
+def test_update_does_not_replace_unchanged_managed_files(tmp_path, monkeypatch):
+    create_copier_template(tmp_path / "child", {}, {"child.txt": "child"})
+    parent = make_parent(
+        tmp_path / "parent",
+        manifest={"dependencies": [{"name": "tools", "repo": "../child"}]},
+    )
+    project = create_project(parent, monkeypatch)
+    paths = [project / row.path for row in load_project_state(project).files]
+    assert {path.name for path in paths} == {"child.txt", "parent.txt"}
+
+    def identity():
+        return [(entry.st_ino, entry.st_mtime_ns) for entry in map(os.stat, paths)]
+
+    before = identity()
+    assert main(["update"]) == 0
+    assert identity() == before
+
+
 def test_create_status_unchanged_update_status_with_yaml_date_mapping(
     tmp_path, monkeypatch, capsys
 ):

@@ -743,8 +743,8 @@ Managed-file comparisons use exact content and only the executable bit as define
 
 For each managed file:
 
-1. If current content and mode equal previous managed content and mode, replace with candidate and record candidate state.
-2. If current content and mode equal candidate but differ from previous, leave the file unchanged and record candidate as the new managed state.
+1. If current content and mode equal previous managed content and mode but differ from candidate, replace with candidate and record candidate state.
+2. If current content and mode equal candidate, leave the file unchanged and record candidate as the new managed state.
 3. If current differs from previous, but candidate equals previous, preserve current local edits. Retain the previous hash, mode, executable bit, and kind. Record the candidate owner and sources.
 4. If current, previous, and candidate are pairwise different, raise `ScafUpdateConflictError`.
 5. If the candidate deletes a managed file and current equals previous, delete it.
