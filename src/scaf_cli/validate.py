@@ -7,14 +7,14 @@ from .errors import ScafValidationError
 from .managed_paths import inspect_managed_path
 from .manifest import ComposeManifest, load_manifest
 from .reports import ValidationReport
-from .sources import ResolutionWorkspace, _is_remote, normalize_copier_git_locator
+from .sources import ResolutionWorkspace, is_remote, normalize_copier_git_locator
 from .version import __version__
 
 
 def _offline_parent(locator: str, invocation_dir: Path) -> Path:
     local = normalize_copier_git_locator(locator)
     message = f"--offline needs a local parent path, not {locator!r}."
-    if _is_remote(local):
+    if is_remote(local):
         raise ScafValidationError(message)
     try:
         root = (invocation_dir / Path(local).expanduser()).resolve(strict=True)

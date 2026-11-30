@@ -11,7 +11,7 @@ from pathlib import Path
 
 from . import transaction_fs
 from .errors import ScafTransactionError, ScafValidationError
-from .staging import _require_same_directory
+from .managed_paths import require_same_directory
 from .transaction_fs import Directory, describe, open_project_root, require_kind
 
 _LOCK = "scaf.lock"
@@ -26,15 +26,15 @@ class LockedProject:
 
     def validate(self) -> None:
         with describe("verify project lock", self.metadata.path / _LOCK):
-            _require_same_directory(
+            require_same_directory(
                 self.root.path.lstat(), os.fstat(self.root.fd), str(self.root.path)
             )
-            _require_same_directory(
+            require_same_directory(
                 os.lstat(".scaf", dir_fd=self.root.fd),
                 os.fstat(self.metadata.fd),
                 ".scaf",
             )
-            _require_same_directory(
+            require_same_directory(
                 os.lstat(_LOCK, dir_fd=self.metadata.fd), os.fstat(self.lock_fd), _LOCK
             )
 
@@ -87,7 +87,7 @@ def _locked_metadata(root: Directory) -> Iterator[LockedProject]:
             if not stat.S_ISREG(os.fstat(fd).st_mode):
                 raise ScafValidationError("Lock is not a regular file.")
             if entry is not None:
-                _require_same_directory(entry, os.fstat(fd), _LOCK)
+                require_same_directory(entry, os.fstat(fd), _LOCK)
             try:
                 fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError:

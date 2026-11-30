@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Literal
 
 import yaml
+from yaml.error import Mark
 
 from .errors import ScafValidationError
 from .inventory import FileRecord
@@ -16,12 +17,14 @@ from .managed_paths import normalized_file_mode
 from .manifest import (
     ComposeManifest,
     ConcatRule,
+    ManifestLoader,
     PreferRule,
-    _ManifestLoader,
+    check_yaml_cycles,
     parse_manifest,
 )
 from .ownership import Owner
 from .paths import normalize_relative_path, reserved_project_namespace
+from .project_lock import require_project_lock
 from .sources import VALID_REQUEST_KINDS, ResolvedSource, release_tag_version
 from .version import __version__
 
@@ -217,18 +220,6 @@ def write_project_state(project_root: Path, state: ProjectState) -> None:
         (metadata / name).write_bytes(content)
 
 
-def _check_yaml_cycles(value: object, active: set[int], seen: set[int]) -> None:
-    if not isinstance(value, (dict, list, tuple, set)) or id(value) in seen:
-        return
-    if id(value) in active:
-        raise ValueError("Recursive YAML alias")
-    active.add(id(value))
-    for child in value.values() if isinstance(value, dict) else value:
-        _check_yaml_cycles(child, active, seen)
-    active.remove(id(value))
-    seen.add(id(value))
-
-
 def _load_mapping(
     read: Callable[[str], str], name: str, *, versioned: bool = True
 ) -> dict:
@@ -238,8 +229,8 @@ def _load_mapping(
             data = json.loads(text)
         else:
             # Same strict SafeLoader as scaf.yaml; no unsafe constructors.
-            data = yaml.load(text, Loader=_ManifestLoader)  # nosec B506
-            _check_yaml_cycles(data, set(), set())
+            data = yaml.load(text, Loader=ManifestLoader)  # nosec B506
+            check_yaml_cycles(data, set(), set())
     except (yaml.YAMLError, ValueError, OverflowError, RecursionError) as error:
         raise ScafValidationError(f"Invalid .scaf/{name}: {error}") from error
     if not isinstance(data, dict) or not all(isinstance(key, str) for key in data):
@@ -248,14 +239,14 @@ def _load_mapping(
         )
     if versioned:
         version = data.get("schema_version")
-        if not _is_integer(version) or version != _SCHEMA_VERSION:
+        if not is_integer(version) or version != _SCHEMA_VERSION:
             raise ScafValidationError(
                 f"Unsupported schema_version {version!r} in .scaf/{name}"
             )
     return data
 
 
-def _is_integer(value: object) -> bool:
+def is_integer(value: object) -> bool:
     return isinstance(value, int) and not isinstance(value, bool)
 
 
@@ -341,7 +332,7 @@ def _load_files(read: Callable[[str], str]) -> tuple[ManagedFileState, ...]:
             invalid = "sources"
         elif not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest):
             invalid = "sha256"
-        elif not _is_integer(mode) or not 0 <= mode <= 0o7777:
+        elif not is_integer(mode) or not 0 <= mode <= 0o7777:
             invalid = "mode"
         elif not isinstance(executable, bool) or executable != bool(mode & 0o111):
             invalid = "executable"
@@ -399,3 +390,50 @@ def deserialize_project_state(read: Callable[[str], str]) -> ProjectState:
         for name in ("parent", *sorted(names))
     }
     return ProjectState(manifest, lock, answers, _load_files(read))
+
+
+def load_locked_project_state(project_root: Path) -> ProjectState:
+    """Read and validate live state after recovery, without exposing its contents."""
+    project = require_project_lock(project_root)
+    metadata = project.metadata
+    location = metadata.path
+
+    def read(name: str) -> str:
+        nonlocal location
+        location = metadata.path / name
+        with metadata.parent(name) as (parent, basename):
+            file = parent.snapshot(basename) if parent is not None else None
+            if file is None:
+                raise FileNotFoundError
+            return file.content.decode("utf-8")
+
+    try:
+        state = deserialize_project_state(read)
+    except Exception as error:
+        # YAML parser messages/marks may embed input, and even schema errors
+        # can quote data. Only allow the exception type and numeric locations.
+        detail = error
+        while detail.__cause__ is not None:
+            detail = detail.__cause__
+        position = ""
+        if isinstance(detail, json.JSONDecodeError):
+            position = f":{detail.lineno}:{detail.colno}"
+        else:
+            for attribute in ("problem_mark", "context_mark"):
+                mark = getattr(detail, attribute, None)
+                if isinstance(mark, Mark):
+                    position = f":{mark.line + 1}:{mark.column + 1}"
+                    break
+        raise ScafValidationError(
+            f"{location}{position}: invalid project state ({type(detail).__name__})"
+        ) from None
+
+    requested = state.manifest["parent"]["requested_ref"]
+    if requested != state.lock["parent"]["requested_ref"] or any(
+        spec.get("ref") != state.lock["children"][spec["name"]]["requested_ref"]
+        for spec in state.manifest.get("dependencies", [])
+    ):
+        raise ScafValidationError(
+            f"{metadata.path}: requested refs in lock.yml do not match manifest.yml"
+        )
+    return state

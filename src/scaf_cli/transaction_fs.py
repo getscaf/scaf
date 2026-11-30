@@ -12,12 +12,12 @@ from pathlib import Path
 from typing import Literal
 
 from .errors import ScafTransactionError, ScafValidationError
-from .managed_paths import normalized_file_mode
-from .staging import (
-    _DIRECTORY_FLAGS,
-    _PARENT_FLAGS,
-    _require_same_directory,
-    _rmdir_verified,
+from .managed_paths import (
+    DIRECTORY_FLAGS,
+    PARENT_FLAGS,
+    normalized_file_mode,
+    require_same_directory,
+    rmdir_verified,
 )
 
 
@@ -132,7 +132,7 @@ Inspection = Literal["search", "list"]
 
 
 def _directory_flags(inspection: Inspection | None) -> int:
-    return _PARENT_FLAGS if inspection == "search" else _DIRECTORY_FLAGS
+    return PARENT_FLAGS if inspection == "search" else DIRECTORY_FLAGS
 
 
 def _unsafe_directory_kind(entry: os.stat_result) -> str:
@@ -154,9 +154,9 @@ def open_project_root(
             )
         fd = os.open(path, _directory_flags(inspection))
         try:
-            _require_same_directory(entry, os.fstat(fd), str(path))
+            require_same_directory(entry, os.fstat(fd), str(path))
             if not inspecting:
-                _require_same_directory(entry, path.lstat(), str(path))
+                require_same_directory(entry, path.lstat(), str(path))
         except BaseException:
             os.close(fd)
             raise
@@ -225,15 +225,13 @@ class Directory:
     def verify_child(self, child: "Directory") -> None:
         name = child.path.name
         with self._diagnostic("verify directory", child.path):
-            _require_same_directory(
+            require_same_directory(
                 os.fstat(child.fd), os.lstat(name, dir_fd=self.fd), name
             )
 
     def _verify_root(self) -> None:
         with self._diagnostic("verify project root", self.path):
-            _require_same_directory(
-                os.fstat(self.fd), self.path.lstat(), str(self.path)
-            )
+            require_same_directory(os.fstat(self.fd), self.path.lstat(), str(self.path))
 
     def verify_binding(self) -> None:
         for current in self.chain():
@@ -278,7 +276,7 @@ class Directory:
                 raise ScafValidationError(
                     f"Directory {name!r} appeared during inspection."
                 )
-            _require_same_directory(expected, os.fstat(fd), name)
+            require_same_directory(expected, os.fstat(fd), name)
             directory = Directory(fd, self.path / name, self, self.inspection)
             if not inspecting:  # Inspections re-verify the whole path after reading.
                 self.verify_child(directory)
@@ -370,7 +368,7 @@ class Directory:
                 progress.created[self.path / name] = os.lstat(name, dir_fd=self.fd)
             with self.child(name) as created:
                 if progress is not None:
-                    _require_same_directory(
+                    require_same_directory(
                         progress.created[created.path], os.fstat(created.fd), name
                     )
                     progress.pin(created)
@@ -469,7 +467,7 @@ class Directory:
         with describe("remove directory", path):
             self.verify_binding()
             try:
-                _rmdir_verified(
+                rmdir_verified(
                     name, self.fd, expected, rmdir=partial(file_ops.rmdir, path=path)
                 )
             except OSError as error:
@@ -485,7 +483,7 @@ class Directory:
         with describe("clean up journal", self.path / name):
             with self.child(name) as directory:
                 if expected is not None:
-                    _require_same_directory(expected, os.fstat(directory.fd), name)
+                    require_same_directory(expected, os.fstat(directory.fd), name)
                 for entry in directory.names():
                     if stat.S_ISDIR(os.lstat(entry, dir_fd=directory.fd).st_mode):
                         directory.remove_tree(entry)

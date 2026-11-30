@@ -37,10 +37,9 @@ from .errors import (
     ScafValidationError,
 )
 from .filters import register_builtin_filters
-from .managed_paths import inspect_managed_path
+from .managed_paths import claim_copy_destination, inspect_managed_path
 from .manifest import yaml_error_position
 from .paths import normalize_relative_path
-from .staging import claim_copy_destination
 
 
 def render_diagnostic(error: Exception, checkout: Path | None, fallback: str) -> str:

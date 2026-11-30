@@ -9,7 +9,7 @@ from typing import Literal
 from .errors import ScafTransactionError, ScafValidationError
 from .paths import normalize_relative_path, reserved_project_namespace
 from .reconciliation import matches_managed
-from .state_files import _is_integer
+from .state_files import is_integer
 from .transaction_fs import Directory, FileSnapshot
 from .transaction_state import (
     StateChanges,
@@ -195,7 +195,7 @@ def _no_duplicate_keys(entries):
 def _read_blob(row: dict, number: int, key: str, directory: Directory) -> FileSnapshot:
     mode = row.get(f"{key}_mode")
     reference = f"{directory.path.name}/{number}"
-    if row.get(key) != reference or not _is_integer(mode) or not 0 <= mode <= 0o7777:
+    if row.get(key) != reference or not is_integer(mode) or not 0 <= mode <= 0o7777:
         raise ScafValidationError(f"Invalid {key} reference or mode.")
     return FileSnapshot(directory.require_file(str(number)).content, mode)
 
@@ -207,7 +207,7 @@ def _read_operations(
     for number, row in enumerate(rows):
         if (
             not isinstance(row, dict)
-            or not _is_integer(row.get("id"))
+            or not is_integer(row.get("id"))
             or row["id"] != number
         ):
             raise ScafValidationError("Invalid, duplicate, or unordered operation ID.")
@@ -260,7 +260,7 @@ def read_journal(directory: Directory, identifier: str) -> Journal:
                 "created_entries",
                 "metadata",
             }
-            or not _is_integer(data["schema_version"])
+            or not is_integer(data["schema_version"])
             or data["schema_version"] != _VERSION
             or data["transaction_id"] != identifier
             or data["metadata"] != _METADATA

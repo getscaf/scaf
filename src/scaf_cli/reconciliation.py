@@ -12,8 +12,8 @@ from contextlib import nullcontext
 from dataclasses import dataclass, replace
 from pathlib import Path
 
-from .candidate import ComposeCandidate
 from .errors import ScafUpdateConflictError, ScafValidationError
+from .inventory import FileRecord
 from .managed_paths import normalized_file_mode
 from .paths import (
     case_alias_groups,
@@ -177,7 +177,10 @@ def _plan_path(
 
 
 def plan_reconciliation(
-    previous_state: ProjectState, current_root: Path, candidate: ComposeCandidate
+    previous_state: ProjectState,
+    current_root: Path,
+    candidate_files: Mapping[str, FileRecord],
+    candidate_state: ProjectState,
 ) -> ReconciliationPlan:
     """Compare the managed path union and return a deterministic, read-only plan."""
     previous = {}
@@ -192,8 +195,8 @@ def plan_reconciliation(
         elif namespace != ".scaf":
             previous[entry.path] = entry
 
-    result_files = {entry.path: entry for entry in candidate.state.files}
-    for path in result_files.keys() | candidate.files.keys():
+    result_files = {entry.path: entry for entry in candidate_state.files}
+    for path in result_files.keys() | candidate_files.keys():
         try:
             if reserved_project_namespace(
                 normalize_relative_path(path, "managed path")
@@ -208,7 +211,7 @@ def plan_reconciliation(
     for path in sorted(previous.keys() | result_files.keys()):
         if path in conflicts:
             continue
-        record = candidate.files.get(path)
+        record = candidate_files.get(path)
         incoming = (
             FileSnapshot(record.content, stat.S_IMODE(record.mode)) if record else None
         )
@@ -241,7 +244,7 @@ def plan_reconciliation(
         if isinstance(operation, KeepOperation):
             result_files[operation.path] = operation.result_state
     result_state = replace(
-        candidate.state,
+        candidate_state,
         files=tuple(result_files[path] for path in sorted(result_files)),
     )
     return ReconciliationPlan(tuple(operations), result_state)

@@ -69,7 +69,7 @@ def highest_release_tag(tags: Mapping[str, str]) -> str | None:
     return ranked[0][0] if ranked else None
 
 
-def _is_remote(locator: str) -> bool:
+def is_remote(locator: str) -> bool:
     # Git accepts both URLs and scp-like host:path locators. A slash before
     # the first colon instead marks a local path, including ./name:with-colon.
     prefix, colon, _ = locator.partition(":")
@@ -78,7 +78,7 @@ def _is_remote(locator: str) -> bool:
 
 def _repository_identity(locator: str) -> str:
     locator = normalize_copier_git_locator(locator)
-    if not _is_remote(locator):
+    if not is_remote(locator):
         # Local locks already hold canonical paths. Moving a checkout changes
         # its identity, even if it contains exactly the same Git history.
         return locator
@@ -124,7 +124,7 @@ class ResolutionWorkspace:
         allow sparse sources while it checks a commit for a Compose manifest.
         """
         resolved_locator = normalize_copier_git_locator(locator)
-        remote = _is_remote(resolved_locator)
+        remote = is_remote(resolved_locator)
         try:
             if remote:
                 path = self._clone(resolved_locator)
@@ -140,7 +140,7 @@ class ResolutionWorkspace:
                     path = (base / path).resolve(strict=True)
                     normalized = os.path.normpath(resolved_locator)
                     # Preserve the local interpretation when this is re-resolved.
-                    if _is_remote(normalized) or normalized.startswith(("git+", "~")):
+                    if is_remote(normalized) or normalized.startswith(("git+", "~")):
                         normalized = "./" + normalized
                     try:
                         if (base / normalized).resolve(strict=True) == path:

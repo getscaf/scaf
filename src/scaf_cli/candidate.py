@@ -21,8 +21,8 @@ from .sources import (
     LockedSource,
     ResolutionWorkspace,
     ResolvedSource,
-    _is_remote,
     highest_release_tag,
+    is_remote,
     normalize_copier_git_locator,
 )
 from .state_files import ProjectState, build_project_state
@@ -129,7 +129,7 @@ def _local_parent_path(locator: str, invocation_dir: Path) -> Path:
 def copier_git_locator(locator: str) -> str:
     # Copier 8.1's own locator inference does not recognize all Git transports
     # (e.g. file:// URLs with no .git suffix) or linked Git worktrees.
-    if _is_remote(locator) or not (Path(locator) / ".git").is_dir():
+    if is_remote(locator) or not (Path(locator) / ".git").is_dir():
         return f"git+{locator}"
     return locator
 
@@ -154,7 +154,7 @@ def resolve_dispatch(
     compose_snapshot = None
     git = GitClient(scratch_root=workspace.root)
 
-    if not _is_remote(locator):
+    if not is_remote(locator):
         local_root = _local_parent_path(locator, invocation_dir)
         parent_repo = str(local_root)
         if not git.is_repository(local_root):
@@ -235,10 +235,10 @@ def resolve_child(
     locked: LockedSource | None = None,
 ) -> ResolvedSource:
     child_locator = normalize_copier_git_locator(spec.repo)
-    parent_is_remote = _is_remote(parent.resolved_locator)
+    parent_is_remote = is_remote(parent.resolved_locator)
     if (
         parent_is_remote
-        and not _is_remote(child_locator)
+        and not is_remote(child_locator)
         and not Path(child_locator).is_absolute()
     ):
         raise ScafResolveError(

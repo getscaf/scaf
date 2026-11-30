@@ -9,7 +9,7 @@ from .project_lock import project_lock, require_project_lock
 from .reconciliation import matches_managed, read_snapshot
 from .recovery import recover_transactions
 from .reports import StatusReport
-from .update import load_locked_project_state
+from .state_files import load_locked_project_state
 
 
 def _source_summary(lock: Mapping[str, str]) -> dict[str, str]:

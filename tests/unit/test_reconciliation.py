@@ -3,11 +3,9 @@ import os
 import socket
 import stat
 from dataclasses import replace
-from typing import cast
 
 import pytest
 
-from scaf_cli.candidate import ComposeCandidate, CompositionAnalysis
 from scaf_cli.errors import ScafUpdateConflictError
 from scaf_cli.inventory import FileRecord
 from scaf_cli.reconciliation import (
@@ -55,8 +53,7 @@ def _candidate(*rows):
         {"parent": {"name": "private candidate answer"}},
         tuple(entry for entry, _ in rows),
     )
-    # Analysis is only needed by the renderer; this tests the assembled input.
-    return ComposeCandidate(cast(CompositionAnalysis, None), files, state)
+    return files, state
 
 
 def _put(root, path, content, mode=0o644):
@@ -70,12 +67,12 @@ def _put(root, path, content, mode=0o644):
 @pytest.mark.parametrize("new, mode", [(b"new\x00\xff\r\n", 0o644), (b"old", 0o755)])
 def test_writes_candidate_when_current_matches_previous(tmp_path, new, mode):
     target = _put(tmp_path, "nested/file", b"old")
-    candidate = _candidate((_entry("nested/file", new, mode), new))
+    files, state = _candidate((_entry("nested/file", new, mode), new))
 
-    plan = plan_reconciliation(_previous(_entry("nested/file")), tmp_path, candidate)
+    plan = plan_reconciliation(_previous(_entry("nested/file")), tmp_path, files, state)
 
     assert plan.operations == (WriteOperation("nested/file", FileSnapshot(new, mode)),)
-    assert plan.result_state == candidate.state
+    assert plan.result_state == state
     assert target.read_bytes() == b"old"
     assert stat.S_IMODE(target.stat().st_mode) == 0o644
 
@@ -84,12 +81,12 @@ def test_writes_candidate_when_current_matches_previous(tmp_path, new, mode):
 def test_state_only_when_current_matches_changed_candidate(tmp_path, current, mode):
     target = _put(tmp_path, "file", current, mode)
     entry = _entry("file", current, mode)
-    candidate = _candidate((entry, current))
+    files, state = _candidate((entry, current))
 
-    plan = plan_reconciliation(_previous(_entry("file")), tmp_path, candidate)
+    plan = plan_reconciliation(_previous(_entry("file")), tmp_path, files, state)
 
     assert plan.operations == (StateOnlyOperation("file", entry),)
-    assert plan.result_state == candidate.state
+    assert plan.result_state == state
     assert target.read_bytes() == current
     assert stat.S_IMODE(target.stat().st_mode) == mode
 
@@ -99,13 +96,13 @@ def test_keeps_local_edits_with_previous_facts_and_new_owner(tmp_path, current, 
     target = _put(tmp_path, "file", current, mode)
     previous = _entry("file", mode=0o751, kind="binary")
     incoming = _entry("file", mode=0o751, owner="prefer", sources=("tools",))
-    candidate = _candidate((incoming, b"old"))
+    files, state = _candidate((incoming, b"old"))
 
-    plan = plan_reconciliation(_previous(previous), tmp_path, candidate)
+    plan = plan_reconciliation(_previous(previous), tmp_path, files, state)
 
     expected = replace(previous, owner="prefer", sources=("tools",))
     assert plan.operations == (KeepOperation("file", expected),)
-    assert plan.result_state == replace(candidate.state, files=(expected,))
+    assert plan.result_state == replace(state, files=(expected,))
     assert target.read_bytes() == current
     assert stat.S_IMODE(target.stat().st_mode) == mode
 
@@ -118,16 +115,16 @@ def test_mixed_plan_uses_candidate_metadata_and_sorted_operations(tmp_path):
     previous = _previous(_entry("a-delete"), _entry(".scaf/state.json"))
     new = _entry("b/new", b"new")
     identical = _entry("z-adopt", b"present", 0o750)
-    candidate = _candidate((identical, b"present"), (new, b"new"))
+    files, state = _candidate((identical, b"present"), (new, b"new"))
 
-    plan = plan_reconciliation(previous, tmp_path, candidate)
+    plan = plan_reconciliation(previous, tmp_path, files, state)
 
     assert plan.operations == (
         DeleteOperation("a-delete"),
         WriteOperation("b/new", FileSnapshot(b"new", 0o644)),
         StateOnlyOperation("z-adopt", identical),
     )
-    assert plan.result_state == replace(candidate.state, files=(new, identical))
+    assert plan.result_state == replace(state, files=(new, identical))
     assert unchanged.read_bytes() == b"old"
     assert adopted.read_bytes() == b"present"
     assert metadata.read_bytes() == b"prior state"
@@ -163,7 +160,7 @@ def test_aggregates_conflicts_without_mutation_or_sensitive_data(
     previous = _previous(
         *map(_entry, ("z-diverged", "c-remove-edits", "b-delete", "a-write"))
     )
-    candidate = _candidate(
+    files, state = _candidate(
         (_entry("z-diverged", incoming, incoming_mode), incoming),
         (_entry("n-overlap-mode", b"same"), b"same"),
         (_entry("m-overlap-bytes", b"incoming"), b"incoming"),
@@ -171,7 +168,7 @@ def test_aggregates_conflicts_without_mutation_or_sensitive_data(
     )
 
     with pytest.raises(ScafUpdateConflictError) as error:
-        plan_reconciliation(previous, tmp_path, candidate)
+        plan_reconciliation(previous, tmp_path, files, state)
 
     message = str(error.value)
     reasons = {
@@ -198,12 +195,12 @@ def test_aggregates_conflicts_without_mutation_or_sensitive_data(
 def test_local_deletion_is_preserved_when_candidate_is_unchanged(tmp_path):
     previous = _entry("dir/file")
     incoming = replace(previous, owner="prefer", sources=("tools",))
-    candidate = _candidate((incoming, b"old"))
+    files, state = _candidate((incoming, b"old"))
 
-    plan = plan_reconciliation(_previous(previous), tmp_path, candidate)
+    plan = plan_reconciliation(_previous(previous), tmp_path, files, state)
 
     assert plan.operations == (KeepOperation("dir/file", incoming),)
-    assert plan.result_state == candidate.state
+    assert plan.result_state == state
     assert not list(tmp_path.iterdir())
 
 
@@ -213,21 +210,21 @@ def test_local_deletion_conflicts_when_candidate_changed(tmp_path):
     with pytest.raises(
         ScafUpdateConflictError, match="deleted locally, changed in template"
     ):
-        plan_reconciliation(_previous(_entry("file")), tmp_path, candidate)
+        plan_reconciliation(_previous(_entry("file")), tmp_path, *candidate)
 
 
 def test_file_deleted_locally_and_in_candidate_is_removed_from_state(tmp_path):
-    candidate = _candidate()
-    plan = plan_reconciliation(_previous(_entry("file")), tmp_path, candidate)
+    files, state = _candidate()
+    plan = plan_reconciliation(_previous(_entry("file")), tmp_path, files, state)
     assert plan.operations == ()
-    assert plan.result_state == candidate.state
+    assert plan.result_state == state
 
 
 @pytest.mark.parametrize("path", [".scaf/state.json", ".git/config", ".GIT"])
 def test_candidate_cannot_manage_reserved_paths(tmp_path, path):
-    candidate = _candidate((_entry(path), b"old"))
+    files, state = _candidate((_entry(path), b"old"))
     with pytest.raises(ScafUpdateConflictError, match="reserved") as error:
-        plan_reconciliation(_previous(), tmp_path, candidate)
+        plan_reconciliation(_previous(), tmp_path, files, state)
     assert path in str(error.value)
     assert not list(tmp_path.iterdir())
 
@@ -246,7 +243,7 @@ def test_symlinks_are_not_followed_even_to_identical_unmanaged_files(
         (root / "link").symlink_to(sentinel)
         path = "link"
     with pytest.raises(ScafUpdateConflictError, match="symlink"):
-        plan_reconciliation(_previous(), root, _candidate((_entry(path), b"old")))
+        plan_reconciliation(_previous(), root, *_candidate((_entry(path), b"old")))
     assert (root / "link").is_symlink()
     assert sentinel.read_bytes() == b"old"
 
@@ -257,7 +254,7 @@ def test_fifo_and_socket_are_not_opened_as_files(tmp_path):
         sock.bind(str(tmp_path / "socket"))
         candidate = _candidate((_entry("fifo"), b"old"), (_entry("socket"), b"old"))
         with pytest.raises(ScafUpdateConflictError) as error:
-            plan_reconciliation(_previous(), tmp_path, candidate)
+            plan_reconciliation(_previous(), tmp_path, *candidate)
     assert "fifo" in str(error.value)
     assert "socket" in str(error.value)
 
@@ -283,7 +280,7 @@ def test_device_is_rejected_before_open(tmp_path, monkeypatch):
     monkeypatch.setattr(os, "open", never_open_device)
     with pytest.raises(ScafUpdateConflictError, match="device"):
         plan_reconciliation(
-            _previous(), tmp_path, _candidate((_entry("device"), b"old"))
+            _previous(), tmp_path, *_candidate((_entry("device"), b"old"))
         )
 
 
@@ -295,7 +292,7 @@ def test_current_tree_blocks_file_directory_changes(tmp_path, path, reason):
     _put(tmp_path, "directory/child", b"old")
 
     with pytest.raises(ScafUpdateConflictError, match=reason) as error:
-        plan_reconciliation(_previous(), tmp_path, _candidate((_entry(path), b"old")))
+        plan_reconciliation(_previous(), tmp_path, *_candidate((_entry(path), b"old")))
     assert path in str(error.value)
 
 
@@ -305,7 +302,7 @@ def test_managed_file_directory_transitions_conflict_even_if_current_is_missing(
 ):
     with pytest.raises(ScafUpdateConflictError) as error:
         plan_reconciliation(
-            _previous(_entry(old)), tmp_path, _candidate((_entry(new), b"old"))
+            _previous(_entry(old)), tmp_path, *_candidate((_entry(new), b"old"))
         )
     lines = str(error.value).splitlines()
     for path in (old, new):
@@ -319,7 +316,7 @@ def test_case_only_rename_conflicts_without_a_current_file(tmp_path):
     candidate = _candidate((_entry("README"), b"old"))
 
     with pytest.raises(ScafUpdateConflictError) as error:
-        plan_reconciliation(previous, tmp_path, candidate)
+        plan_reconciliation(previous, tmp_path, *candidate)
 
     lines = str(error.value).splitlines()[1:]
     assert [line.split(":", 1)[0] for line in lines] == ["'README'", "'Readme'"]
@@ -337,7 +334,7 @@ def test_new_path_conflicts_with_case_variant_components(
     candidate = _candidate((_entry(incoming), b"old"))
 
     with pytest.raises(ScafUpdateConflictError) as error:
-        plan_reconciliation(_previous(), tmp_path, candidate)
+        plan_reconciliation(_previous(), tmp_path, *candidate)
 
     assert f"{incoming!r}:" in str(error.value)
     assert f"collides with existing {collision!r}" in str(error.value)
@@ -355,7 +352,7 @@ def test_new_path_conflicts_with_case_variant_even_when_exact_name_exists(tmp_pa
     with pytest.raises(
         ScafUpdateConflictError, match="collides with existing 'Output'"
     ):
-        plan_reconciliation(_previous(), tmp_path, candidate)
+        plan_reconciliation(_previous(), tmp_path, *candidate)
 
     assert target.read_bytes() == exact.read_bytes() == b"old"
 
@@ -380,7 +377,7 @@ def test_replacement_between_stat_and_open_is_rejected(
     monkeypatch.setattr(os, "open", replace_on_open)
     with pytest.raises(ScafUpdateConflictError, match="dir/file"):
         plan_reconciliation(
-            _previous(), tmp_path, _candidate((_entry("dir/file"), b"old"))
+            _previous(), tmp_path, *_candidate((_entry("dir/file"), b"old"))
         )
     assert target.read_bytes() == b"old"
 
@@ -393,7 +390,7 @@ def test_previously_managed_git_path_conflicts_without_reading_it(
         ScafUpdateConflictError,
         match=r"previously managed path under \.git is not supported",
     ) as error:
-        plan_reconciliation(_previous(_entry(previous_path)), tmp_path, _candidate())
+        plan_reconciliation(_previous(_entry(previous_path)), tmp_path, *_candidate())
 
     assert f"{previous_path!r}:" in str(error.value)
     assert not list(tmp_path.iterdir())
@@ -407,7 +404,7 @@ def test_candidate_cannot_create_case_collisions_in_an_empty_tree(tmp_path, coll
         *((_entry(path), b"old") for path in (*collisions, "unrelated"))
     )
     with pytest.raises(ScafUpdateConflictError) as error:
-        plan_reconciliation(_previous(), tmp_path, candidate)
+        plan_reconciliation(_previous(), tmp_path, *candidate)
 
     lines = str(error.value).splitlines()[1:]
     assert [line.split(":", 1)[0] for line in lines] == [
@@ -438,7 +435,7 @@ def test_case_alias_appearing_after_first_listing_conflicts(
     monkeypatch.setattr(os, "listdir", listdir_then_create_alias)
     with pytest.raises(ScafUpdateConflictError, match="collides with existing"):
         plan_reconciliation(
-            _previous(), tmp_path, _candidate((_entry("dir/file"), b"old"))
+            _previous(), tmp_path, *_candidate((_entry("dir/file"), b"old"))
         )
 
     sentinel = alias + "/sentinel" if alias == "Dir" else alias
@@ -497,7 +494,7 @@ def test_retargeted_root_binding_conflicts(tmp_path, monkeypatch, when):
     incoming = b"external" if when == "ancestor-lstat" else b"original"
     with pytest.raises(ScafUpdateConflictError, match="dir/file"):
         plan_reconciliation(
-            _previous(), root, _candidate((_entry("dir/file", incoming), incoming))
+            _previous(), root, *_candidate((_entry("dir/file", incoming), incoming))
         )
     assert moved
     assert not opened_outside

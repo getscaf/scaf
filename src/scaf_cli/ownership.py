@@ -42,7 +42,7 @@ def _rule_owner(rule: ComposeRule) -> Owner:
     return Owner("render", ("parent",))
 
 
-def _strategy_records(
+def strategy_records(
     path: str,
     owner: Owner,
     children: Mapping[str, "ChildRender"],
@@ -178,7 +178,7 @@ def analyze_ownership(
             )
         if rule is not None:
             owner = _rule_owner(rule)
-            _, issues = _strategy_records(path, owner, children_by_name, parent_files)
+            _, issues = strategy_records(path, owner, children_by_name, parent_files)
             conflicts.extend(issues)
             if not issues:
                 owners[path] = owner
@@ -209,7 +209,7 @@ def analyze_ownership(
     )
 
 
-def _require_no_issues(issues: Sequence[OwnershipConflict]) -> None:
+def require_no_issues(issues: Sequence[OwnershipConflict]) -> None:
     if issues:
         details = "\n".join(f"- {issue.path!r}: {issue.reason}" for issue in issues)
         error = (
@@ -221,5 +221,5 @@ def _require_no_issues(issues: Sequence[OwnershipConflict]) -> None:
 
 
 def require_ownership_map(analysis: OwnershipAnalysis) -> Mapping[str, Owner]:
-    _require_no_issues(analysis.conflicts)
+    require_no_issues(analysis.conflicts)
     return analysis.by_path

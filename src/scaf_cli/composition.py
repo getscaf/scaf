@@ -3,7 +3,7 @@ from typing import TYPE_CHECKING
 
 from .inventory import FileRecord
 from .manifest import ComposeManifest, ConcatRule
-from .ownership import Owner, _require_no_issues, _strategy_records
+from .ownership import Owner, require_no_issues, strategy_records
 
 if TYPE_CHECKING:
     from .copier_render import ChildRender
@@ -45,7 +45,7 @@ def compose_files(
         elif owner.kind == "child":
             composed[path] = children_by_name[owner.sources[0]].files[path]
         else:
-            records, issues = _strategy_records(
+            records, issues = strategy_records(
                 path, owner, children_by_name, parent_files
             )
             if issues:
@@ -57,5 +57,5 @@ def compose_files(
                 composed[path] = _concat(path, rule, records)
             else:
                 composed[path] = records[0]
-    _require_no_issues(conflicts)
+    require_no_issues(conflicts)
     return composed

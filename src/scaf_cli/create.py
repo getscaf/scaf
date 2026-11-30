@@ -23,9 +23,8 @@ from .candidate import (
 )
 from .copier_compat import Copier81Compatibility
 from .errors import ScafAnswerError, ScafTemplateError, ScafValidationError
-from .manifest import _ManifestLoader
+from .manifest import ManifestLoader, check_yaml_cycles
 from .sources import ResolutionWorkspace
-from .state_files import _check_yaml_cycles
 
 
 @dataclass(frozen=True)
@@ -45,8 +44,8 @@ def load_create_answers(
     if path is not None:
         try:
             text = path.read_text(encoding="utf-8")
-            loaded = yaml.load(text, Loader=_ManifestLoader)  # nosec B506
-            _check_yaml_cycles(loaded, set(), set())
+            loaded = yaml.load(text, Loader=ManifestLoader)  # nosec B506
+            check_yaml_cycles(loaded, set(), set())
         except Exception as error:
             # Parser diagnostics (including mark/problem text) may quote input.
             location = str(path)

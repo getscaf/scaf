@@ -2,7 +2,7 @@
 
 from .errors import ScafValidationError
 from .journal import Operation
-from .staging import _require_same_directory
+from .managed_paths import require_same_directory
 from .transaction_fs import (
     Directory,
     Progress,
@@ -51,7 +51,7 @@ def verify_operation(root: Directory, op: Operation, progress: Progress) -> None
                 entry = require_kind(parent, name, is_directory=True)
                 if entry is None:
                     raise ScafValidationError("Created directory is missing.")
-                _require_same_directory(progress.created[path], entry, name)
+                require_same_directory(progress.created[path], entry, name)
                 parent.verify_binding()
             else:
                 parent.expect_file(name, op.candidate, managed=True)
@@ -96,7 +96,7 @@ def restore_operation(
                         raise ScafValidationError(
                             "Created directory identity is unknown."
                         )
-                    _require_same_directory(expected, entry, name)
+                    require_same_directory(expected, entry, name)
             if entry is None:
                 parent.sync()
             else:
