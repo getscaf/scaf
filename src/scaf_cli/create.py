@@ -2,7 +2,7 @@ import os
 import stat
 import sysconfig
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -59,6 +59,12 @@ def load_create_answers(
                     f"Answers file '{path}' must contain a mapping with string keys."
                 )
             data = loaded
+    return _merge_create_answers(data, injected)
+
+
+def _merge_create_answers(
+    data: dict[str, object], injected: Mapping[str, object]
+) -> dict[str, object]:
     for key, value in injected.items():
         if key in data and not exact_values_equal(data[key], value):
             raise ScafAnswerError(
@@ -97,6 +103,8 @@ def _copy_single(dispatch: SingleTemplate | Worker, fallback: FallbackRequest) -
     adapter = Copier81Compatibility()
     with adapter.task_path(sysconfig.get_path("scripts")), adapter.translate_errors():
         if isinstance(dispatch, Worker):
+            # Dispatch only inspected the checkout; install the merged data now.
+            dispatch.data = dict(fallback.data)
             adapter.run_single_copy(dispatch)
             return
         with fallback.worker(dispatch.locator, dispatch.ref) as worker:
@@ -114,7 +122,8 @@ def create_project(options: CreateOptions, invocation_dir: Path) -> None:
     answers_file = (
         None if options.answers_file is None else invocation_dir / options.answers_file
     )
-    data = load_create_answers(answers_file, options.injected_answers)
+    data = load_create_answers(answers_file, injected={})
+    injected = options.injected_answers
     fallback = FallbackRequest(destination, data, options.defaults)
     with (
         TemporaryDirectory(prefix="scaf-create-") as scratch,
@@ -124,9 +133,20 @@ def create_project(options: CreateOptions, invocation_dir: Path) -> None:
             workspace, options.parent_repo, options.vcs_ref, invocation_dir, fallback
         )
         if not isinstance(dispatch, ResolvedSource):
-            _copy_single(dispatch, fallback)
+            _copy_single(
+                dispatch, replace(fallback, data=_merge_create_answers(data, injected))
+            )
             return
 
+        if "is_project_slug" in injected:
+            config = Copier81Compatibility.parent_config(dispatch.root / "copier.yaml")
+            if "is_project_slug" not in config:
+                injected = {
+                    key: value
+                    for key, value in injected.items()
+                    if key != "is_project_slug"
+                }
+        data = _merge_create_answers(data, injected)
         analysis = resolve_composition(
             CandidateRequest(
                 workspace,

@@ -45,6 +45,44 @@ def test_legacy_create_preserves_destination_slug_and_options(
     assert (tmp_path / "my-app" / "slug").read_text() == expected
 
 
+@pytest.mark.parametrize("declares_slug", [False, True])
+def test_legacy_compose_injects_slug_only_for_declared_question(
+    declares_slug, tmp_path, monkeypatch, isolate_git_config
+):
+    config = {"_subdirectory": "template"}
+    if declares_slug:
+        config["is_project_slug"] = {"type": "str"}
+    create_copier_template(
+        tmp_path / "parent",
+        config,
+        {
+            "scaf.yaml": "{}\n",
+            "template/slug.jinja": "{{ is_project_slug | default('not declared') }}",
+        },
+    )
+    monkeypatch.chdir(tmp_path)
+
+    assert main(["my-app", "--defaults", "./parent"]) == 0
+    assert (tmp_path / "my-app" / "slug").read_text() == (
+        "my_app" if declares_slug else "not declared"
+    )
+
+
+def test_legacy_compose_still_validates_explicit_answers(
+    tmp_path, monkeypatch, isolate_git_config, capsys
+):
+    create_copier_template(
+        tmp_path / "parent", {"_subdirectory": "template"}, {"scaf.yaml": "{}\n"}
+    )
+    (tmp_path / "answers.yml").write_text("is_project_slug: my_app\n")
+    monkeypatch.chdir(tmp_path)
+
+    assert (
+        main(["my-app", "--defaults", "--answers-file", "answers.yml", "./parent"]) == 2
+    )
+    assert "Parent has unknown questions: 'is_project_slug'" in capsys.readouterr().err
+
+
 @pytest.mark.parametrize(
     ("choice", "repo"),
     [

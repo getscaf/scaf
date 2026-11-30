@@ -437,10 +437,10 @@ class Copier81Compatibility:
             yield
 
     @staticmethod
-    def parent_subdirectory(config_path: Path) -> object:
+    def parent_config(config_path: Path) -> dict:
         Copier81Compatibility.require_supported_version()
         try:
-            return _load_confined_config(config_path, quiet=True).get("_subdirectory")
+            return _load_confined_config(config_path, quiet=True)
         except (OSError, TypeError) as error:
             raise ScafValidationError(
                 f"{config_path}: invalid Copier config ({type(error).__name__})"

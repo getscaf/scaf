@@ -96,7 +96,10 @@ def require_parent_config(root: Path) -> None:
     config = inspect_managed_path(root, "copier.yaml")
     if config.kind != "regular":
         raise ScafValidationError("A Compose parent must have a root copier.yaml file.")
-    if Copier81Compatibility.parent_subdirectory(config.path) != "template":
+    if (
+        Copier81Compatibility.parent_config(config.path).get("_subdirectory")
+        != "template"
+    ):
         raise ScafValidationError(
             "Set _subdirectory: template in the parent copier.yaml."
         )
