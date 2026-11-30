@@ -6,7 +6,7 @@ from .copier_questions import validate_questions
 from .errors import ScafValidationError
 from .managed_paths import inspect_managed_path
 from .manifest import ComposeManifest, load_manifest
-from .reports import ValidationReport
+from .reports import SourceSummary, ValidationReport
 from .sources import ResolutionWorkspace, is_remote, normalize_copier_git_locator
 from .version import __version__
 
@@ -25,9 +25,7 @@ def _offline_parent(locator: str, invocation_dir: Path) -> Path:
     return root
 
 
-def _report(
-    parent: str, manifest: ComposeManifest, *, offline: bool
-) -> ValidationReport:
+def _report(parent: str | SourceSummary, manifest: ComposeManifest) -> ValidationReport:
     children = tuple(spec.name for spec in manifest.dependencies)
     deferred = ["rendering and conflict detection (use scaf preview)"]
     deferred.extend(
@@ -35,7 +33,7 @@ def _report(
         for spec in manifest.dependencies
         if spec.answers
     )
-    if offline:
+    if isinstance(parent, str):
         deferred.append("parent clean-tree and commit selection")
         deferred.extend(f"child source and answer keys for {name}" for name in children)
     return ValidationReport(parent, children, tuple(sorted(deferred)))
@@ -52,7 +50,7 @@ def validate_parent(
             )
         manifest = load_manifest(root, __version__)
         require_parent_config(root)
-        return _report(str(root), manifest, offline=True)
+        return _report(str(root), manifest)
 
     with (
         TemporaryDirectory(prefix="scaf-validate-") as scratch,
@@ -68,4 +66,9 @@ def validate_parent(
         for spec in manifest.dependencies:
             source = resolve_child(workspace, parent, spec)
             validate_questions(source, spec.answers, child_name=spec.name)
-        return _report(parent.locator, manifest, offline=False)
+        return _report(
+            SourceSummary(
+                parent.locator, parent.requested_ref, parent.selected_ref, parent.commit
+            ),
+            manifest,
+        )

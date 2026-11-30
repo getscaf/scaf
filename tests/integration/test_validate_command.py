@@ -8,7 +8,7 @@ from copier import Worker, vcs
 from copier.template import load_template_config
 from jinja2 import Template
 from support.copier_templates import create_copier_template
-from support.git_repositories import commit_files, create_tag
+from support.git_repositories import commit_files, create_tag, git
 
 from scaf_cli import copier_compat
 from scaf_cli.cli import main
@@ -110,7 +110,8 @@ def test_online_loads_trusted_questions_at_selected_commits_without_rendering(
         {"required": {"type": "str"}},
         git=True,
     )
-    create_tag(parent, "v2.0.0", "HEAD")
+    selected_commit = git(parent, "rev-parse", "HEAD")
+    create_tag(parent, "v2.0.0", selected_commit)
     commit_files(parent, {"scaf.yaml": "invalid HEAD manifest\n"}, "Change manifest")
     monkeypatch.chdir(tmp_path)
 
@@ -125,7 +126,9 @@ def test_online_loads_trusted_questions_at_selected_commits_without_rendering(
     else:
         assert code == 0
         assert output.err == ""
-        assert str(parent) in output.out
+        assert output.out.splitlines()[0] == (
+            f"Scaf Validation — {parent} — ref v2.0.0 (default), commit {selected_commit}"
+        )
         assert output.out.index("\n  zeta\n") < output.out.index("\n  alpha\n")
         assert "answers expressions for zeta" in output.out
         assert "scaf preview" in output.out
@@ -154,6 +157,7 @@ def test_offline_only_reads_local_parent(tmp_path, monkeypatch, capsys):
     assert main(["validate", "parent", "--offline"]) == 0
     output = capsys.readouterr()
     assert output.err == ""
+    assert output.out.splitlines()[0] == f"Scaf Validation — {tmp_path / 'parent'}"
     children, deferred = output.out.split("Deferred checks:\n")
     assert children.index("\n  zeta\n") < children.index("\n  alpha\n")
     checks = deferred.splitlines()

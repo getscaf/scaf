@@ -6,36 +6,11 @@ from .ownership import OwnershipAnalysis
 
 
 @dataclass(frozen=True)
-class ValidationReport:
-    parent: str
-    children: tuple[str, ...]
-    deferred_checks: tuple[str, ...]
-
-
-def format_validation(report: ValidationReport) -> str:
-    lines = [f"Scaf Validation — {report.parent}", "", "Children:"]
-    lines.extend(f"  {name}" for name in report.children or ("(none)",))
-    if report.deferred_checks:
-        lines.extend(("", "Deferred checks:"))
-        lines.extend(f"  {check}" for check in sorted(report.deferred_checks))
-    return "\n".join(lines)
-
-
-@dataclass(frozen=True)
 class SourceSummary:
     locator: str
     requested_ref: str | None
     selected_ref: str
     commit: str
-
-
-@dataclass(frozen=True)
-class PreviewReport:
-    parent: SourceSummary
-    children: tuple[SourceSummary, ...]
-    # Child entries are keyed by name in the same manifest order as children.
-    classifications: Mapping[str, Mapping[str, tuple[str, ...]]]
-    ownership: OwnershipAnalysis
 
 
 def _format_source(source: SourceSummary) -> str:
@@ -45,6 +20,33 @@ def _format_source(source: SourceSummary) -> str:
         else f"requested {source.requested_ref}"
     )
     return f"{source.locator} — ref {source.selected_ref} ({request}), commit {source.commit}"
+
+
+@dataclass(frozen=True)
+class ValidationReport:
+    parent: str | SourceSummary  # Offline validation has only a local path.
+    children: tuple[str, ...]
+    deferred_checks: tuple[str, ...]
+
+
+def format_validation(report: ValidationReport) -> str:
+    parent = report.parent
+    label = _format_source(parent) if isinstance(parent, SourceSummary) else parent
+    lines = [f"Scaf Validation — {label}", "", "Children:"]
+    lines.extend(f"  {name}" for name in report.children or ("(none)",))
+    if report.deferred_checks:
+        lines.extend(("", "Deferred checks:"))
+        lines.extend(f"  {check}" for check in sorted(report.deferred_checks))
+    return "\n".join(lines)
+
+
+@dataclass(frozen=True)
+class PreviewReport:
+    parent: SourceSummary
+    children: tuple[SourceSummary, ...]
+    # Child entries are keyed by name in the same manifest order as children.
+    classifications: Mapping[str, Mapping[str, tuple[str, ...]]]
+    ownership: OwnershipAnalysis
 
 
 def format_preview(report: PreviewReport) -> str:
