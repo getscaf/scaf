@@ -13,6 +13,7 @@ from support.git_repositories import git
 from scaf_cli.copier_compat import DeferredTask
 from scaf_cli.copier_render import render_child, render_parent
 from scaf_cli.errors import ScafTemplateError, ScafValidationError
+from scaf_cli.managed_paths import normalized_file_mode
 from scaf_cli.manifest import DependencySpec
 from scaf_cli.parent_context import build_parent_context
 from scaf_cli.parent_tasks import run_parent_tasks
@@ -263,7 +264,8 @@ def test_parent_reuses_convergence_rules(
         else:
             files = render(parent, {"label": "out"}).files
             assert list(files) == ["out"]
-            assert (files["out"].text, files["out"].mode) == ("same", 0o755)
+            assert files["out"].text == "same"
+            assert normalized_file_mode(files["out"].mode) == 0o755
 
 
 @pytest.mark.parametrize("kind", ["output", "source", "subdirectory"])

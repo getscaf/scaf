@@ -11,6 +11,7 @@ from scaf_cli.copier_compat import Copier81Compatibility
 from scaf_cli.copier_questions import resolve_child_answers
 from scaf_cli.copier_render import render_child
 from scaf_cli.errors import ScafAnswerError, ScafTemplateError, ScafValidationError
+from scaf_cli.managed_paths import normalized_file_mode
 from scaf_cli.manifest import DependencySpec
 from scaf_cli.paths import RootGlob
 from scaf_cli.sources import ResolutionWorkspace
@@ -425,4 +426,4 @@ def test_converging_paths_do_not_prompt(
             files = render(child, {"name": "filename"}).files
             assert list(files) == ["filename"]
             assert files["filename"].text == "same"
-            assert files["filename"].mode == 0o755
+            assert normalized_file_mode(files["filename"].mode) == 0o755
