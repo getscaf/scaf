@@ -124,7 +124,9 @@ raise SystemExit(main(['update']))
 
 
 def test_update_does_not_replace_unchanged_managed_files(tmp_path, monkeypatch):
-    create_copier_template(tmp_path / "child", {}, {"child.txt": "child"})
+    create_copier_template(
+        tmp_path / "child", {}, {"child.txt.jinja": "{{ _folder_name }}"}
+    )
     parent = make_parent(
         tmp_path / "parent",
         manifest={"dependencies": [{"name": "tools", "repo": "../child"}]},
@@ -136,8 +138,11 @@ def test_update_does_not_replace_unchanged_managed_files(tmp_path, monkeypatch):
     def identity():
         return [(entry.st_ino, entry.st_mtime_ns) for entry in map(os.stat, paths)]
 
+    child_file = project / "child.txt"
     before = identity()
+    child_contents = child_file.read_text()
     assert main(["update"]) == 0
+    assert child_file.read_text() == child_contents == project.name
     assert identity() == before
 
 

@@ -101,7 +101,9 @@ def test_parent_context_file_named_items_is_readable(parent_template, copier_tem
         suppress=(),
         context=(RootGlob.parse("items", "context"),),
     )
-    context = build_parent_context([render_child("python", child, spec, {})], [])
+    context = build_parent_context(
+        [render_child("python", child, spec, {}, "my-app")], []
+    )
     source = parent_template(
         {},
         {

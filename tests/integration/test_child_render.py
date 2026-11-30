@@ -35,7 +35,7 @@ def child_spec(source, *, exclude=(), suppress=(), context=()):
 
 
 def render(source, answers=None):
-    return render_child("child", source, child_spec(source), answers or {})
+    return render_child("child", source, child_spec(source), answers or {}, "my-app")
 
 
 @pytest.fixture
@@ -137,7 +137,7 @@ def test_dispositions_and_context_visibility(copier_template):
             suppress=("hide.txt", "suppress.txt"),
             context=("**/*.txt", "binary.bin"),
         )
-        result = render_child("child", child, spec, {})
+        result = render_child("child", child, spec, {}, "my-app")
 
     assert result.excluded == ("hide.txt",)
     assert result.suppressed == ("suppress.txt",)

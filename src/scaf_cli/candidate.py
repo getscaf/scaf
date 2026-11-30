@@ -321,7 +321,7 @@ def resolve_composition(
                 selections.append((spec, source, child.answers))
 
     children = tuple(
-        render_child(spec.name, source, spec, values)
+        render_child(spec.name, source, spec, values, request.folder_name)
         for spec, source, values in selections
     )
     required_paths = sorted(

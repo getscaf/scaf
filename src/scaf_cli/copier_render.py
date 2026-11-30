@@ -43,6 +43,17 @@ class ParentRender:
     deferred_tasks: tuple[DeferredTask, ...]
 
 
+def _make_render_root(scratch: str, folder_name: str) -> Path:
+    if (
+        normalize_relative_path(folder_name, "project folder name") != folder_name
+        or "/" in folder_name
+    ):
+        raise ScafValidationError(f"Invalid project folder name: {folder_name!r}.")
+    root = Path(scratch) / folder_name
+    root.mkdir()
+    return root
+
+
 def render_parent(
     source: ResolvedSource,
     parent_answers: Mapping[str, object],
@@ -51,15 +62,9 @@ def render_parent(
     *,
     finalize_tasks: bool = False,
 ) -> ParentRender:
-    if (
-        normalize_relative_path(folder_name, "parent folder name") != folder_name
-        or "/" in folder_name
-    ):
-        raise ScafValidationError(f"Invalid parent folder name: {folder_name!r}.")
     adapter = Copier81Compatibility()
     with TemporaryDirectory(prefix="scaf-parent-") as scratch:
-        root = Path(scratch) / folder_name
-        root.mkdir()
+        root = _make_render_root(scratch, folder_name)
         checkout = None
         try:
             with (
@@ -95,6 +100,7 @@ def render_child(
     source: ResolvedSource,
     spec: DependencySpec,
     answers: Mapping[str, object],
+    folder_name: str,
 ) -> ChildRender:
     if inspect_managed_path(source.root, "scaf.yaml").kind != "missing":
         raise ScafValidationError(
@@ -103,7 +109,7 @@ def render_child(
 
     adapter = Copier81Compatibility(child_name=name)
     with TemporaryDirectory(prefix="scaf-child-") as scratch:
-        root = Path(scratch)
+        root = _make_render_root(scratch, folder_name)
         checkout = None
         try:
             with (
