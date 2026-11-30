@@ -1,13 +1,11 @@
 import os
 import secrets
 import stat
-import subprocess
-import sys
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import ExitStack, contextmanager
 from pathlib import Path
 
-from .atomic_fs import rename_directory_noreplace
+from .atomic_fs import creation_mode, rename_directory_noreplace
 from .errors import ScafTransactionError, ScafValidationError
 from .inventory import FileRecord
 from .managed_paths import (
@@ -64,15 +62,6 @@ def commit_create(
         rename_directory_noreplace(staging_root, destination)
     else:
         rename_directory_noreplace(staging_root, destination, parent_fd=parent_fd)
-
-
-def _creation_mode() -> int:
-    # POSIX only exposes umask via a setter. Read it in a child so no other
-    # thread can create a file while the parent process's mask is cleared.
-    mask = subprocess.check_output(  # nosec B603
-        [sys.executable, "-I", "-S", "-c", "import os; print(os.umask(0))"]
-    )
-    return 0o777 & ~int(mask)
 
 
 def _verify_render_paths(
@@ -163,7 +152,7 @@ def stage_create(destination: Path, render: Callable[[Path], None]) -> None:
             try:
                 render(staging_root)
                 try:
-                    mode = _creation_mode()
+                    mode = creation_mode(0o777)
                     _verify_render_paths(staging_root, destination, parent_fd, expected)
                     os.fchmod(staging_fd, mode)
                 except (OSError, subprocess.CalledProcessError, ValueError):

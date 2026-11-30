@@ -1,9 +1,11 @@
 """Capture and apply project metadata without replacing the whole .scaf directory."""
 
 from dataclasses import asdict, dataclass
+from subprocess import CalledProcessError
 
 import yaml
 
+from .atomic_fs import creation_mode
 from .errors import ScafTransactionError, ScafUpdateConflictError, ScafValidationError
 from .state_files import (
     ProjectState,
@@ -64,14 +66,23 @@ def capture_live_state(metadata: Directory, previous: ProjectState) -> StateSnap
     return StateSnapshot(files, current)
 
 
-def candidate_state(result: ProjectState) -> StateSnapshot:
+def candidate_state(result: ProjectState, previous: StateSnapshot) -> StateSnapshot:
     try:
+        serialized = serialize_project_state(result)
+        new_mode = (
+            creation_mode(0o666) if serialized.keys() - previous.files.keys() else 0
+        )
         files = {
-            name: FileSnapshot(content, 0o600)
-            for name, content in serialize_project_state(result).items()
+            name: FileSnapshot(
+                content,
+                previous.files[name].mode if name in previous.files else new_mode,
+            )
+            for name, content in serialized.items()
         }
         parsed = _decode_state(files)
     except (
+        CalledProcessError,
+        OSError,
         ValueError,
         TypeError,
         ScafValidationError,
@@ -160,6 +171,11 @@ class StateChanges:
                     if candidate is None:
                         parent.delete_file(
                             basename, previous, progress=progress, exact_name=True
+                        )
+                    elif candidate == previous:
+                        progress.record_parent(parent, basename)
+                        parent.expect_file(
+                            basename, previous, exact_name=True, check_case=True
                         )
                     else:
                         parent.expect_file(basename, previous)

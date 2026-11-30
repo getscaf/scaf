@@ -1,6 +1,7 @@
 import ctypes
 import errno
 import os
+import subprocess
 import sys
 from pathlib import Path
 
@@ -10,6 +11,15 @@ _AT_FDCWD = -100  # Linux
 _RENAME_NOREPLACE = 1  # Linux
 _RENAME_EXCL = 4  # macOS
 _UNSUPPORTED = {errno.EINVAL, errno.ENOSYS, errno.ENOTSUP, errno.EOPNOTSUPP}
+
+
+def creation_mode(mode: int) -> int:
+    # POSIX only exposes umask via a setter. Read it in a child so no other
+    # thread can create a file while the parent process's mask is cleared.
+    mask = subprocess.check_output(  # nosec B603
+        [sys.executable, "-I", "-S", "-c", "import os; print(os.umask(0))"]
+    )
+    return mode & ~int(mask)
 
 
 def rename_directory_noreplace(

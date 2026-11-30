@@ -146,6 +146,67 @@ def test_update_does_not_replace_unchanged_managed_files(tmp_path, monkeypatch):
     assert identity() == before
 
 
+def test_noop_update_preserves_metadata_identity_and_mode(tmp_path, monkeypatch):
+    create_copier_template(tmp_path / "child", {}, {"child.txt": "child"})
+    parent = make_parent(
+        tmp_path / "parent",
+        manifest={"dependencies": [{"name": "tools", "repo": "../child"}]},
+    )
+    old_umask = os.umask(0o002)
+    try:
+        project = create_project(parent, monkeypatch)
+        metadata = project / ".scaf"
+        paths = [
+            metadata / name
+            for name in (
+                "manifest.yml",
+                "lock.yml",
+                "state.json",
+                "answers/parent.yml",
+                "answers/tools.yml",
+            )
+        ]
+
+        def snapshot_metadata():
+            return [
+                (stat.S_IMODE(entry.st_mode), entry.st_mtime_ns, entry.st_ino)
+                for entry in map(os.stat, paths)
+            ]
+
+        before = snapshot_metadata()
+        assert all(mode == 0o664 for mode, _, _ in before)
+        assert main(["update"]) == 0
+        assert snapshot_metadata() == before
+    finally:
+        os.umask(old_umask)
+
+
+def test_update_preserves_replaced_metadata_mode_and_uses_umask_for_new_answers(
+    tmp_path, monkeypatch
+):
+    create_copier_template(tmp_path / "child", {}, {"child.txt": "child"})
+    parent = make_parent(tmp_path / "parent")
+    project = create_project(parent, monkeypatch)
+    manifest = project / ".scaf/manifest.yml"
+    manifest.chmod(0o640)
+    before = manifest.read_bytes()
+    commit_files(
+        parent,
+        {"scaf.yaml": "dependencies: [{name: tools, repo: ../child}]\n"},
+        "Add a child",
+    )
+
+    old_umask = os.umask(0o002)
+    try:
+        assert main(["update"]) == 0
+    finally:
+        os.umask(old_umask)
+    assert manifest.read_bytes() != before
+    assert stat.S_IMODE(manifest.stat().st_mode) == 0o640
+    answers = project / ".scaf/answers/tools.yml"
+    assert stat.S_IMODE(answers.stat().st_mode) == 0o664
+
+
 def test_status_and_update_leave_git_checkout_clean(tmp_path, monkeypatch):
     parent = make_parent(tmp_path / "parent")
     project = create_project(parent, monkeypatch)
@@ -849,14 +910,14 @@ def test_prepared_recovery_restores_inputs_before_update_reads_them(
     project = tmp_path / "project"
     project.mkdir()
     previous, plan = fixture_project(project)
+    lock_path = project / ".scaf/lock.yml"
+    lock_path.chmod(0o640)
     with project_lock(project):
         transaction = prepare_transaction(project, plan, previous)
     (
         project / "old.txt"
     ).unlink()  # Crash after the prepared transaction deleted a file.
-    lock_path = project / ".scaf/lock.yml"
     lock_path.write_bytes(serialize_project_state(plan.result_state)["lock.yml"])
-    lock_path.chmod(0o600)
     monkeypatch.chdir(project)
 
     assert main(["update"]) == 2  # Recovered state points to a nonexistent repository.

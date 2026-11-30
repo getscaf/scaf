@@ -702,10 +702,13 @@ def test_recovery_accepts_the_journaled_case_variant_answer(
         )
     if applied:
         (answers / "child.yml").unlink()
-        data = (
-            transaction.journal_root / "result-state/answers/Child.yml"
-        ).read_bytes()
-        put(answers, "Child.yml", data, 0o600)
+        candidate = transaction.journal_root / "result-state/answers/Child.yml"
+        put(
+            answers,
+            "Child.yml",
+            candidate.read_bytes(),
+            stat.S_IMODE(candidate.stat().st_mode),
+        )
     model_case_insensitive_answers(monkeypatch, answers)
     with project_lock(tmp_path):
         recover_transactions(tmp_path)

@@ -119,7 +119,7 @@ def prepare_transaction(
         identifier,
         _operations(project.root, plan, previous_state),
         previous,
-        candidate_state(plan.result_state),
+        candidate_state(plan.result_state, previous),
     )
     temporary = f".{identifier}.tmp"
     prepared = f"{identifier}.prepared"
