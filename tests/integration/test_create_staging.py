@@ -79,6 +79,30 @@ def test_existing_destination_fails_before_render(tmp_path, kind):
     assert list(tmp_path.iterdir()) == [destination]
 
 
+def test_create_does_not_follow_symlink_inserted_at_missing_parent(
+    tmp_path, monkeypatch
+):
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    missing = tmp_path / "missing"
+    mkdir = os.mkdir
+
+    def compete(path, *args, dir_fd=None, **kwargs):
+        if path == missing.name and dir_fd is not None:
+            missing.symlink_to(outside, target_is_directory=True)
+        return mkdir(path, *args, dir_fd=dir_fd, **kwargs)
+
+    def never_render(root):
+        pytest.fail("Replacement symlink reached rendering")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "mkdir", compete)
+        with pytest.raises(ScafValidationError, match="destination parent"):
+            staging.stage_create(missing / "nested/project", never_render)
+    assert missing.is_symlink()
+    assert list(outside.iterdir()) == []
+
+
 def test_render_error_preserves_original_error_and_removes_staging(tmp_path):
     destination = tmp_path / "project"
     error = ScafTemplateError("render failed")

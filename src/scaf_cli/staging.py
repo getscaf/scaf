@@ -3,7 +3,8 @@ import secrets
 import stat
 import subprocess
 import sys
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterator, Mapping
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
 
 from .atomic_fs import rename_directory_noreplace
@@ -14,6 +15,7 @@ from .managed_paths import (
     PARENT_FLAGS,
     remove_verified_directory,
     require_safe_ancestors,
+    require_same_directory,
 )
 from .state_files import ProjectState, managed_state_path, write_project_state
 
@@ -88,6 +90,48 @@ def _verify_render_paths(
         raise ScafTransactionError(message)
 
 
+@contextmanager
+def _open_destination_parent(path: Path) -> Iterator[tuple[Path, int]]:
+    with ExitStack() as opened:
+        try:
+            missing = []
+            ancestor = path
+            while True:
+                try:
+                    parent = ancestor.resolve(strict=True)
+                    break
+                except FileNotFoundError:
+                    if ancestor == ancestor.parent or os.path.lexists(ancestor):
+                        raise
+                    missing.append(ancestor.name)
+                    ancestor = ancestor.parent
+
+            # Honor existing directory aliases, then create missing components
+            # relative to the pinned ancestor without traversing new symlinks.
+            expected = parent.lstat()
+            fd = os.open(parent, PARENT_FLAGS)
+            opened.callback(os.close, fd)
+            require_same_directory(expected, os.fstat(fd), str(parent))
+            for name in reversed(missing):
+                try:
+                    os.mkdir(name, dir_fd=fd)
+                except FileExistsError:
+                    pass
+                entry = os.stat(name, dir_fd=fd, follow_symlinks=False)
+                fd = os.open(name, PARENT_FLAGS, dir_fd=fd)
+                opened.callback(os.close, fd)
+                require_same_directory(entry, os.fstat(fd), name)
+                parent /= name
+            if missing:
+                parent = parent.resolve(strict=True)
+                require_same_directory(parent.lstat(), os.fstat(fd), str(parent))
+        except (OSError, RuntimeError) as error:
+            raise ScafValidationError(
+                f"Cannot open or create destination parent '{path}': {error}"
+            ) from error
+        yield parent, fd
+
+
 def stage_create(destination: Path, render: Callable[[Path], None]) -> None:
     """Give the caller an isolated sibling to build and finalize before commit."""
     if "\x00" in str(destination):
@@ -95,14 +139,8 @@ def stage_create(destination: Path, render: Callable[[Path], None]) -> None:
     destination = destination.absolute()
     if os.path.lexists(destination):
         raise ScafValidationError(f"Destination '{destination}' already exists.")
-    parent_error = f"Destination parent '{destination.parent}' is not a directory."
-    try:
-        parent = destination.parent.resolve(strict=True)
-        parent_fd = os.open(parent, PARENT_FLAGS)
-    except (OSError, RuntimeError) as error:
-        raise ScafValidationError(parent_error) from error
 
-    try:
+    with _open_destination_parent(destination.parent) as (parent, parent_fd):
         if _entry_exists(destination.name, parent_fd):
             raise ScafValidationError(f"Destination '{destination}' already exists.")
         while True:
@@ -141,5 +179,3 @@ def stage_create(destination: Path, render: Callable[[Path], None]) -> None:
                 raise
         finally:
             os.close(staging_fd)
-    finally:
-        os.close(parent_fd)

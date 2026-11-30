@@ -57,6 +57,17 @@ def resolution_scratch(tmp_path, monkeypatch):
     assert not list(root.iterdir())
 
 
+def test_create_composes_into_missing_nested_destination(parent, tmp_path, monkeypatch):
+    parent()
+    monkeypatch.chdir(tmp_path)
+
+    assert main(["create", "./parent", "./missing/nested/proj"]) == 0
+    destination = tmp_path / "missing/nested/proj"
+    assert (destination / "name").read_text() == "proj"
+    assert (destination / ".scaf/state.json").is_file()
+    assert list(destination.parent.iterdir()) == [destination]
+
+
 @pytest.mark.usefixtures("resolution_scratch")
 def test_create_composes_three_children_and_persists_state(
     parent, tmp_path, monkeypatch
