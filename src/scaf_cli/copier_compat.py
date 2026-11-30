@@ -551,27 +551,14 @@ class Copier81Compatibility:
         worker: Worker,
         *,
         resolved: bool = False,
-        parent_render: bool = False,
         stored: bool = False,
         single: bool = False,
+        require_secret_defaults: bool = False,
     ) -> Mapping[str, object]:
         """Validate answers; keep non-question data in single copy and render replay."""
         self.require_supported_version()
-        if not single:
+        if not (single or resolved):  # Render replay validates before setup.
             self._validate_question_checkout(worker)
-        if parent_render:
-            if worker.template.subdirectory != "template":
-                raise ScafValidationError("Parent _subdirectory must be 'template'.")
-            checkout = worker.template.local_abspath
-            copy_root = checkout / "template"
-            _validate_copy_root(checkout, copy_root)
-            # Pin both cached properties so custom Jinja delimiters cannot
-            # reinterpret the literal copy root or the reserved answers path.
-            worker.template_copy_root = copy_root
-            worker.answers_relpath = (
-                worker.answers_file or worker.template.answers_relpath
-            )
-            _configure_parent_environment(worker.jinja_env, worker.data.get("scaf"))
         worker._check_unsafe("copy")
         questions = worker.template.questions_data
         if not (self._ignore_removed or resolved or single):
@@ -579,7 +566,9 @@ class Copier81Compatibility:
 
         # Mirror Copier 8.1.0 Worker._ask(), with question-specific errors and
         # with update requiring template defaults for secret parent questions.
-        secret_defaults = self.secret_questions(worker) if self._ignore_removed else ()
+        secret_defaults = (
+            self.secret_questions(worker) if require_secret_defaults else ()
+        )
         answers = AnswersMap(
             user_defaults={
                 key: value
@@ -679,7 +668,21 @@ class Copier81Compatibility:
     def render_without_tasks(self, worker: Worker, *, parent: bool = False) -> None:
         """Render resolved data, opting into strict Compose rules for a parent."""
         self.require_supported_version()
-        self.collect_answers(worker, resolved=True, parent_render=parent)
+        self._validate_question_checkout(worker)
+        if parent:
+            if worker.template.subdirectory != "template":
+                raise ScafValidationError("Parent _subdirectory must be 'template'.")
+            checkout = worker.template.local_abspath
+            copy_root = checkout / "template"
+            _validate_copy_root(checkout, copy_root)
+            # Pin both cached properties so custom Jinja delimiters cannot
+            # reinterpret the literal copy root or the reserved answers path.
+            worker.template_copy_root = copy_root
+            worker.answers_relpath = (
+                worker.answers_file or worker.template.answers_relpath
+            )
+            _configure_parent_environment(worker.jinja_env, worker.data.get("scaf"))
+        self.collect_answers(worker, resolved=True)
         copy_root = worker.template_copy_root
         if not parent:  # The parent copy root is fixed and already validated.
             _validate_copy_root(worker.template.local_abspath, copy_root)

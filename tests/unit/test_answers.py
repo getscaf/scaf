@@ -364,19 +364,26 @@ def test_update_drops_obsolete_answers_and_uses_secret_default(
     )
     monkeypatch.setattr(copier_compat, "unsafe_prompt", fail_if_prompted)
     assert collect_parent_answers(
-        parent, {"prefix": "new", "token": "old", "removed": True}, False, True, True
+        parent,
+        {"prefix": "new", "token": "old", "removed": True},
+        False,
+        True,
+        True,
+        require_secret_defaults=True,
     ) == {"prefix": "new", "token": "new-token"}
 
 
 def test_update_reports_secret_question_without_default(copier_template):
     parent = copier_template({"_secret_questions": ["token"], "token": {"type": "str"}})
     with pytest.raises(ScafAnswerError, match="Parent.*token.*default"):
-        collect_parent_answers(parent, {}, False, True, True)
+        collect_parent_answers(
+            parent, {}, False, True, False, require_secret_defaults=True
+        )
 
 
 def test_update_ignores_non_template_defaults_for_secrets(copier_template, tmp_path):
     source = copier_template({"token": {"secret": True, "default": "template-token"}})
-    adapter = Copier81Compatibility(ignore_removed=True)
+    adapter = Copier81Compatibility()
     with (
         adapter.translate_errors(),
         copier.Worker(
@@ -387,7 +394,9 @@ def test_update_ignores_non_template_defaults_for_secrets(copier_template, tmp_p
             unsafe=True,
         ) as worker,
     ):
-        assert adapter.collect_answers(worker) == {"token": "template-token"}
+        assert adapter.collect_answers(worker, require_secret_defaults=True) == {
+            "token": "template-token"
+        }
 
 
 def test_finalize_tasks_renders_without_executing(copier_template, tmp_path):

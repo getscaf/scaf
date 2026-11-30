@@ -72,12 +72,15 @@ def parent_questions(
     ignore_removed: bool,
     *,
     stored: bool = False,
+    require_secret_defaults: bool = False,
 ) -> Iterator[ParentQuestions]:
     adapter = Copier81Compatibility(ignore_removed=ignore_removed)
     with _question_worker(
         adapter, source, supplied, defaults or not interactive, not interactive
     ) as worker:
-        answers = adapter.collect_answers(worker, stored=stored)
+        answers = adapter.collect_answers(
+            worker, stored=stored, require_secret_defaults=require_secret_defaults
+        )
         question_names, render_answers = adapter.parent_answer_context(worker)
         yield ParentQuestions(
             answers,
@@ -94,9 +97,16 @@ def collect_parent_answers(
     defaults: bool,
     interactive: bool,
     ignore_removed: bool,
+    *,
+    require_secret_defaults: bool = False,
 ) -> Mapping[str, object]:
     with parent_questions(
-        source, supplied, defaults, interactive, ignore_removed
+        source,
+        supplied,
+        defaults,
+        interactive,
+        ignore_removed,
+        require_secret_defaults=require_secret_defaults,
     ) as questions:
         return questions.answers
 
