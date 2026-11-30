@@ -106,6 +106,25 @@ def test_update_does_not_replace_unchanged_managed_files(tmp_path, monkeypatch):
     assert identity() == before
 
 
+def test_status_and_update_leave_git_checkout_clean(tmp_path, monkeypatch):
+    parent = make_parent(tmp_path / "parent")
+    project = create_project(parent, monkeypatch)
+    git(project, "init", "--initial-branch=main")
+    git(project, "config", "user.name", "Scaf Tests")
+    git(project, "config", "user.email", "scaf-tests@example.invalid")
+    git(project, "add", ".")
+    git(project, "commit", "-m", "Initial project")
+
+    for command in ("status", "update"):
+        assert main([command]) == 0
+        assert git(project, "status", "--porcelain") == ""
+
+    assert git(project, "ls-files", ".scaf/.gitignore") == ".scaf/.gitignore"
+    assert git(project, "check-ignore", ".scaf/transactions/probe") == (
+        ".scaf/transactions/probe"
+    )
+
+
 def test_create_status_unchanged_update_status_with_yaml_date_mapping(
     tmp_path, monkeypatch, capsys
 ):

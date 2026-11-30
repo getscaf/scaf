@@ -649,6 +649,7 @@ Scaf stores local state under `.scaf/`:
 
 ```text
 .scaf/
+├── .gitignore     # ignores the process lock and transaction journals
 ├── manifest.yml
 ├── lock.yml
 ├── state.json
@@ -659,6 +660,9 @@ Scaf stores local state under `.scaf/`:
 │   └── docker.yml
 └── transactions/  # present only while an update commit or recovery is pending
 ```
+
+Scaf writes `.scaf/.gitignore` on create. It is not a managed file or part
+of the state that updates reconcile.
 
 ### 10.1 `manifest.yml`
 

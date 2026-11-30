@@ -33,6 +33,9 @@ def write_candidate(
             output.write(record.content)
         target.chmod(stat.S_IMODE(record.mode))
     write_project_state(staging_root, state)
+    # Ignore transient metadata without including this file in update state.
+    with (staging_root / ".scaf/.gitignore").open("xb") as output:
+        output.write(b"/scaf.lock\n/transactions/\n")
 
 
 def _entry_exists(name: str, parent_fd: int) -> bool:

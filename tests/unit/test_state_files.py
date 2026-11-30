@@ -199,6 +199,7 @@ def test_state_stores_only_safe_answers_and_no_internal_artifacts(candidate):
         "enabled": True
     }
     assert {path.name for path in metadata.iterdir()} == {
+        ".gitignore",
         "manifest.yml",
         "lock.yml",
         "answers",
