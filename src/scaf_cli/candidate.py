@@ -288,7 +288,11 @@ def resolve_composition(
                 ),
             )
             supplied = evaluate_answer_mapping(
-                spec.name, spec.answers, questions.answers, questions.environment
+                spec.name,
+                spec.answers,
+                questions.render_answers,
+                questions.environment,
+                parent_question_names=questions.question_names,
             )
             inherited = mapped_secret_questions(
                 spec.name,
@@ -311,7 +315,7 @@ def resolve_composition(
     )
     context = build_parent_context(children, required_paths)
     rendered_parent = render_parent(
-        parent, questions.answers, context, request.folder_name
+        parent, questions.render_answers, context, request.folder_name
     )
     classifications = {}
     for child in children:

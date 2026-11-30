@@ -75,8 +75,10 @@ def evaluate_answer_mapping(
     mapping: Mapping[str, object],
     parent_answers: Mapping[str, object],
     environment: Environment,
+    *,
+    parent_question_names: frozenset[str] = frozenset(),
 ) -> Mapping[str, object]:
-    allowed = parent_answers.keys() | environment.globals.keys()
+    allowed = parent_question_names | parent_answers.keys() | environment.globals.keys()
     result: dict[str, object] = {}
     for name, value in mapping.items():
         label = f"Child {child_name!r} answer {name!r}"

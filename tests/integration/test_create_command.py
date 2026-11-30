@@ -190,6 +190,46 @@ def test_create_composes_three_children_and_persists_state(
         assert record.sha256 == hashlib.sha256(content).hexdigest()
 
 
+def test_create_maps_hidden_parent_answers(parent, tmp_path):
+    create_copier_template(
+        tmp_path / "child",
+        {name: {"type": "str"} for name in ("broker", "default_broker", "credential")},
+        {"broker.txt.jinja": "{{ broker }} / {{ default_broker }} / {{ credential }}"},
+    )
+    source = parent(
+        config={
+            "use_celery": {"type": "bool", "default": False},
+            "celery_broker": {"default": "redis", "when": "{{ use_celery }}"},
+            "celery_password": {
+                "default": "hidden-password",
+                "when": False,
+                "secret": True,
+            },
+            "no_default": {"type": "str", "when": False},
+        },
+        files={"template/README.md.jinja": "{{ celery_broker }}"},
+        dependencies=(
+            {
+                "name": "child",
+                "repo": "../child",
+                "answers": {
+                    "broker": "{{ celery_broker if use_celery else 'none' }}",
+                    "default_broker": "{{ no_default if use_celery else celery_broker }}",
+                    "credential": "{{ celery_password }}",
+                },
+            },
+        ),
+    )
+    project = tmp_path / "project"
+    assert main(["create", str(source), str(project), "--defaults"]) == 0
+    assert (project / "README.md").read_text() == "redis"
+    assert (project / "broker.txt").read_text() == "none / redis / hidden-password"
+    assert load_project_state(project).answers == {
+        "parent": {"use_celery": False},
+        "child": {"broker": "none", "default_broker": "redis"},
+    }
+
+
 @pytest.mark.parametrize(
     "problem",
     [

@@ -20,6 +20,8 @@ class CollectedQuestions:
 @dataclass(frozen=True)
 class ParentQuestions(CollectedQuestions):
     environment: Environment
+    question_names: frozenset[str]
+    render_answers: Mapping[str, object]
 
 
 @contextmanager
@@ -75,10 +77,14 @@ def parent_questions(
     with _question_worker(
         adapter, source, supplied, defaults or not interactive, not interactive
     ) as worker:
+        answers = adapter.collect_answers(worker, stored=stored)
+        question_names, render_answers = adapter.parent_answer_context(worker)
         yield ParentQuestions(
-            adapter.collect_answers(worker, stored=stored),
+            answers,
             adapter.secret_questions(worker),
             adapter.answer_environment(worker),
+            question_names,
+            render_answers,
         )
 
 

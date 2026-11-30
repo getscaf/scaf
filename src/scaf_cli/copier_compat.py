@@ -738,6 +738,14 @@ class Copier81Compatibility:
                 worker._render_path = render_path
                 worker._render_file = render_file
 
+    def parent_answer_context(
+        self, worker: Worker
+    ) -> tuple[frozenset[str], Mapping[str, object]]:
+        # Copier omits hidden answers from storage, not from its render context.
+        names = frozenset(worker.template.questions_data)
+        answers = worker.answers.combined
+        return names, {name: value for name, value in answers.items() if name in names}
+
     def answer_environment(self, worker: Worker) -> Environment:
         self.require_supported_version()
         return worker.jinja_env.overlay(undefined=StrictUndefined)
