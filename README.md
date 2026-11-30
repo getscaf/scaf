@@ -162,8 +162,9 @@ must still have clean working trees.
 
 - `scaf --upgrade` runs `uv tool install --force "git+https://github.com/sixfeetup/scaf.git@main"`.
   When `PREFERRED_BIN_FOLDER` is set, it is passed to uv as `UV_TOOL_BIN_DIR`.
-- `scaf --uninstall` runs `uv tool uninstall scaf`, then checks
-  `${PREFERRED_BIN_FOLDER:-$HOME/.local/bin}/scaf`. It removes only a regular
+- `scaf --uninstall` checks `uv tool list` and runs `uv tool uninstall scaf` if
+  Scaf is listed. It also checks `${PREFERRED_BIN_FOLDER:-$HOME/.local/bin}/scaf`
+  and removes only a regular
   file whose contents exactly match a pre-uv release launcher. Scaf leaves
   symlinks, customized launchers, and other files in place and reports the path.
 

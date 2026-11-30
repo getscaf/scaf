@@ -125,7 +125,7 @@ def legacy_bin(tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.delenv("PREFERRED_BIN_FOLDER", raising=False)
     completed = subprocess.CompletedProcess(
-        ["uv", "tool", "uninstall", "scaf"], 0, stderr=""
+        ["uv", "tool", "list"], 0, stdout="scaf-other v0.1\n- scaf\n", stderr=""
     )
     monkeypatch.setattr(subprocess, "run", Mock(return_value=completed))
     bin_dir = tmp_path / ".local" / "bin"
@@ -150,44 +150,66 @@ def test_uninstall_runs_uv_before_removing_pre_uv_launcher(
     launcher = bin_dir / "scaf"
     launcher.write_bytes(V1_26_2)
 
-    def uninstall(*args, **kwargs):
+    def run(args, **kwargs):
         assert launcher.read_bytes() == V1_26_2
-        return subprocess.run.return_value
+        stdout = (
+            "another v2.0\n- another\nscaf v1.26.2\n- scaf\n"
+            if args[-1] == "list"
+            else None
+        )
+        return subprocess.CompletedProcess(args, 0, stdout=stdout, stderr="")
 
-    subprocess.run.side_effect = uninstall
+    subprocess.run.side_effect = run
 
     assert main(["--uninstall"]) == 0
 
-    assert subprocess.run.call_count == 1
-    assert subprocess.run.call_args.args == (["uv", "tool", "uninstall", "scaf"],)
+    assert [call.args[0] for call in subprocess.run.call_args_list] == [
+        ["uv", "tool", "list"],
+        ["uv", "tool", "uninstall", "scaf"],
+    ]
     assert not launcher.exists()
     if location == "symlinked bin":
         assert bin_dir.is_symlink()
         assert not (target_dir / "scaf").exists()
 
 
-@pytest.mark.parametrize(
-    "found, detail, expected",
-    [
-        (True, "error: `scaf` is not installed", 0),
-        (False, "error: `scaf` is not installed", 2),
-        (True, "error: failed to access uv tool directory", 2),
-    ],
-)
-def test_uninstall_ignores_only_verified_legacy_only_removal(
-    legacy_bin, capsys, found, detail, expected
+@pytest.mark.parametrize("found, expected", [(True, 0), (False, 2)])
+def test_uninstall_skips_uv_uninstall_when_scaf_is_not_listed(
+    legacy_bin, capsys, found, expected
 ):
     legacy_bin.mkdir()
     launcher = legacy_bin / "scaf"
     if found:
         launcher.write_bytes(V1_26_2)
-    subprocess.run.side_effect = subprocess.CalledProcessError(
-        2, ["uv", "tool", "uninstall", "scaf"], stderr=detail + "\n"
-    )
 
     assert main(["--uninstall"]) == expected
     assert not launcher.exists()
-    assert (detail in capsys.readouterr().err) == (expected == 2)
+    assert subprocess.run.call_count == 1
+    assert subprocess.run.call_args.args == (["uv", "tool", "list"],)
+    assert ("not installed" in capsys.readouterr().err) == (expected == 2)
+
+
+@pytest.mark.parametrize("operation", ["list", "uninstall"])
+def test_uninstall_reports_uv_failures_even_when_removing_legacy_launcher(
+    legacy_bin, capsys, operation
+):
+    legacy_bin.mkdir()
+    launcher = legacy_bin / "scaf"
+    launcher.write_bytes(V1_26_2)
+    detail = "error: failed to access uv tool directory"
+
+    def run(args, **kwargs):
+        if args[2] == operation:
+            raise subprocess.CalledProcessError(2, args, stderr=detail + "\n")
+        return subprocess.CompletedProcess(args, 0, stdout="scaf v1.26.2\n", stderr="")
+
+    subprocess.run.side_effect = run
+
+    assert main(["--uninstall"]) == 2
+    assert not launcher.exists()
+    stderr = capsys.readouterr().err
+    assert detail in stderr
+    assert f"uv tool {operation} failed" in stderr
 
 
 def test_uninstall_removes_exact_historical_launcher_without_old_help_heading(
@@ -227,7 +249,7 @@ def test_uninstall_keeps_unrecognized_launcher_with_notice(
     else:
         launcher.write_bytes(contents)
 
-    assert main(["--uninstall"]) == 0
+    assert main(["--uninstall"]) == 2
 
     assert launcher.is_symlink() is symlink
     assert launcher.read_bytes() == contents
@@ -235,12 +257,13 @@ def test_uninstall_keeps_unrecognized_launcher_with_notice(
     assert str(launcher) in output.out + output.err
 
 
-def test_uninstall_missing_launcher_is_quiet(legacy_bin, capsys):
+def test_uninstall_uv_tool_without_legacy_launcher_is_quiet(legacy_bin, capsys):
     legacy_bin.mkdir()
+    subprocess.run.return_value.stdout = "scaf v1.26.2\n- scaf\n"
 
     assert main(["--uninstall"]) == 0
 
-    subprocess.run.assert_called_once()
+    assert subprocess.run.call_count == 2
     assert not (legacy_bin / "scaf").exists()
     output = capsys.readouterr()
     assert not output.out and not output.err
@@ -263,7 +286,7 @@ def test_uninstall_keeps_launcher_replaced_between_stat_and_open(
 
     with monkeypatch.context() as patch:
         patch.setattr(os, "open", replace_on_open)
-        assert main(["--uninstall"]) == 0
+        assert main(["--uninstall"]) == 2
 
     assert not replacement.exists()
     assert launcher.read_bytes() == V1_26_2

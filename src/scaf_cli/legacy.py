@@ -173,30 +173,44 @@ def run_maintenance(*, upgrade: bool) -> None:
 
 
 def _uninstall(launcher: Path, env: dict[str, str]) -> None:
+    operation = "list"
     failure = None
     stderr = ""
     env["NO_COLOR"] = "1"
     try:
-        result = subprocess.run(  # nosec B603, B607
-            ["uv", "tool", "uninstall", "scaf"],
+        listed = subprocess.run(  # nosec B603, B607
+            ["uv", "tool", "list"],
             check=True,
             env=env,
-            stderr=subprocess.PIPE,
+            capture_output=True,
             text=True,
             errors="replace",
         )
-        stderr = result.stderr
+        # Match only the package heading (`scaf v...`), not other tools'
+        # executable entries (`- scaf`) or similarly named packages.
+        if any(line.startswith("scaf ") for line in listed.stdout.splitlines()):
+            operation = "uninstall"
+            result = subprocess.run(  # nosec B603, B607
+                ["uv", "tool", "uninstall", "scaf"],
+                check=True,
+                env=env,
+                stderr=subprocess.PIPE,
+                text=True,
+                errors="replace",
+            )
+            stderr = result.stderr
     except subprocess.CalledProcessError as error:
         failure = error
         stderr = error.stderr or ""
     except OSError as error:
         failure = error
 
-    not_installed = stderr.strip() == "error: `scaf` is not installed"
-    if stderr and not not_installed:
+    if stderr:
         print(stderr, end="", file=sys.stderr)
     removed = _remove_legacy_launcher(launcher)
-    if failure is not None and not (not_installed and removed):
-        if not_installed:
-            print(stderr, end="", file=sys.stderr)
-        raise ScafError(f"uv tool uninstall failed: {failure}") from failure
+    if failure is not None:
+        raise ScafError(f"uv tool {operation} failed: {failure}") from failure
+    if operation == "list" and not removed:
+        raise ScafError(
+            "Scaf is not installed as a uv tool or a verified legacy launcher."
+        )
