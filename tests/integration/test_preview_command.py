@@ -7,7 +7,6 @@ from support.copier_templates import create_copier_template
 from support.git_repositories import commit_files, create_tag, git
 
 from scaf_cli.cli import main
-from scaf_cli.preview import PreviewOptions, preview_parent
 
 pytestmark = pytest.mark.filterwarnings(
     "ignore:GitWildMatchPattern .* is deprecated:DeprecationWarning:pathspec"
@@ -168,18 +167,6 @@ def test_preview_reports_rendered_graph_with_conflicts_without_persisting(
     assert str(scratch) not in text
     assert not marker.exists()
     assert set(tmp_path.iterdir()) == before
-
-    report = preview_parent(
-        PreviewOptions("./parent", "v1.0.0", tmp_path / "answers.yml", True), tmp_path
-    )
-    assert [
-        (rule.path, rule.strategy, rule.sources) for rule in report.compose_rules
-    ] == [
-        ("README.md", "render", ("parent",)),
-        ("join.txt", "concat", ("zeta", "alpha")),
-        ("a-first.txt", "prefer", ("zeta",)),
-    ]
-    assert not marker.exists()
     assert not list(scratch.iterdir())
 
 

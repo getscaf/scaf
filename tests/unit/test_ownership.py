@@ -6,7 +6,13 @@ from scaf_cli.copier_render import ChildRender
 from scaf_cli.errors import ScafConflictError, ScafValidationError
 from scaf_cli.inventory import FileRecord
 from scaf_cli.manifest import ComposeManifest, ConcatRule, PreferRule, RenderRule
-from scaf_cli.ownership import Owner, analyze_ownership, require_ownership_map
+from scaf_cli.ownership import (
+    ConcatOutput,
+    CopyOutput,
+    Owner,
+    analyze_ownership,
+    require_ownership_map,
+)
 from scaf_cli.sources import ResolvedSource
 
 PATH = "Makefile"
@@ -55,7 +61,9 @@ def test_ownership_truth_table(statuses, parent, expected, candidates):
         for name, status in zip(("python", "docker"), statuses)
     ]
     analysis = analyze_ownership(EMPTY, children, _files(PATH) if parent else {})
-    assert analysis.by_path == ({PATH: expected} if expected else {})
+    assert {path: output.owner for path, output in analysis.by_path.items()} == (
+        {PATH: expected} if expected else {}
+    )
     assert [(issue.path, issue.candidates) for issue in analysis.conflicts] == (
         [(PATH, candidates)] if candidates else []
     )
@@ -74,8 +82,22 @@ def test_ownership_truth_table(statuses, parent, expected, candidates):
 def test_explicit_rule_resolves_parent_and_child_overlap(rule, owner):
     manifest = ComposeManifest(None, (), {PATH: rule})
     children = [_child("python", PATH), _child("docker", PATH, suppressed=(PATH,))]
-    analysis = analyze_ownership(manifest, children, _files(PATH))
-    assert require_ownership_map(analysis) == {PATH: owner}
+    parent_files = _files(PATH)
+    analysis = analyze_ownership(manifest, children, parent_files)
+    output = require_ownership_map(analysis)[PATH]
+    assert output.owner == owner == analysis.declared_rules[PATH]
+    if isinstance(rule, ConcatRule):
+        assert isinstance(output, ConcatOutput)
+        assert output.rule is rule
+        assert output.records[0] is children[1].files[PATH]
+        assert output.records[1] is children[0].files[PATH]
+    else:
+        assert isinstance(output, CopyOutput)
+        assert output.record is (
+            parent_files[PATH]
+            if isinstance(rule, RenderRule)
+            else children[1].files[PATH]
+        )
 
 
 def test_aggregates_conflicts_and_reports_actionable_fixes():
@@ -100,7 +122,8 @@ def test_aggregates_conflicts_and_reports_actionable_fixes():
         "README.md",
         "missing",
     ]
-    assert analysis.by_path == {"uncontested": Owner("parent", ("parent",))}
+    assert set(analysis.by_path) == {"uncontested"}
+    assert analysis.by_path["uncontested"].owner == Owner("parent", ("parent",))
     with pytest.raises(ScafConflictError) as raised:
         require_ownership_map(analysis)
     message = str(raised.value)

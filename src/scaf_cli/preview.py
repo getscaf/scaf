@@ -9,8 +9,7 @@ from .candidate import (
     resolve_dispatch,
 )
 from .create import load_create_answers
-from .manifest import ConcatRule, PreferRule
-from .reports import ComposeRuleSummary, PreviewReport, SourceSummary
+from .reports import PreviewReport, SourceSummary
 from .sources import ResolutionWorkspace, ResolvedSource
 
 
@@ -51,15 +50,6 @@ def preview_parent(options: PreviewOptions, invocation_dir: Path) -> PreviewRepo
                 workspace, dispatch.source, inputs, folder_name="scaf-preview"
             )
         )
-        rules = []
-        for path, rule in analysis.manifest.compose.items():
-            if isinstance(rule, ConcatRule):
-                sources = rule.sources
-            elif isinstance(rule, PreferRule):
-                sources = (rule.source,)
-            else:
-                sources = ("parent",)
-            rules.append(ComposeRuleSummary(path, rule.strategy, sources))
         return PreviewReport(
             _summarize(analysis.parent, options.parent_repo),
             tuple(
@@ -70,5 +60,4 @@ def preview_parent(options: PreviewOptions, invocation_dir: Path) -> PreviewRepo
             ),
             analysis.classifications,
             analysis.ownership,
-            tuple(rules),
         )

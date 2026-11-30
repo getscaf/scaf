@@ -30,20 +30,12 @@ class SourceSummary:
 
 
 @dataclass(frozen=True)
-class ComposeRuleSummary:
-    path: str
-    strategy: str
-    sources: tuple[str, ...]
-
-
-@dataclass(frozen=True)
 class PreviewReport:
     parent: SourceSummary
     children: tuple[SourceSummary, ...]
     # Child entries are keyed by name in the same manifest order as children.
     classifications: Mapping[str, Mapping[str, tuple[str, ...]]]
     ownership: OwnershipAnalysis
-    compose_rules: tuple[ComposeRuleSummary, ...]
 
 
 def _format_source(source: SourceSummary) -> str:
@@ -65,9 +57,9 @@ def format_preview(report: PreviewReport) -> str:
         lines.append("  (none)")
 
     lines.extend(("", "Required compose paths:"))
-    for rule in sorted(report.compose_rules, key=lambda rule: rule.path):
-        lines.append(f"  {rule.path} → {rule.strategy}: {', '.join(rule.sources)}")
-    if not report.compose_rules:
+    for path, owner in sorted(report.ownership.declared_rules.items()):
+        lines.append(f"  {path} → {owner.kind}: {', '.join(owner.sources)}")
+    if not report.ownership.declared_rules:
         lines.append("  (none)")
 
     for key, title in (
@@ -91,7 +83,7 @@ def format_preview(report: PreviewReport) -> str:
             )
 
     lines.extend(("", "Managed file ownership (assigned paths):"))
-    counts = Counter(owner.kind for owner in report.ownership.by_path.values())
+    counts = Counter(output.owner.kind for output in report.ownership.by_path.values())
     lines.extend(f"  {kind}: {count}" for kind, count in sorted(counts.items()))
     if not counts:
         lines.append("  (none)")

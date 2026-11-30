@@ -21,6 +21,22 @@ class Owner:
 
 
 @dataclass(frozen=True)
+class CopyOutput:
+    owner: Owner
+    record: FileRecord
+
+
+@dataclass(frozen=True)
+class ConcatOutput:
+    owner: Owner
+    rule: ConcatRule
+    records: tuple[FileRecord, ...]
+
+
+ResolvedOutput = CopyOutput | ConcatOutput
+
+
+@dataclass(frozen=True)
 class OwnershipConflict:
     path: str
     candidates: tuple[str, ...]
@@ -30,8 +46,9 @@ class OwnershipConflict:
 
 @dataclass(frozen=True)
 class OwnershipAnalysis:
-    by_path: Mapping[str, Owner]
+    by_path: Mapping[str, ResolvedOutput]
     conflicts: tuple[OwnershipConflict, ...]
+    declared_rules: Mapping[str, Owner]
 
 
 def _rule_owner(rule: ComposeRule) -> Owner:
@@ -42,7 +59,7 @@ def _rule_owner(rule: ComposeRule) -> Owner:
     return Owner("render", ("parent",))
 
 
-def strategy_records(
+def _strategy_records(
     path: str,
     owner: Owner,
     children: Mapping[str, "ChildRender"],
@@ -159,7 +176,8 @@ def analyze_ownership(
                 passthrough[path].append(child.name)
 
     intended_paths = parent_files.keys() | passthrough.keys() | manifest.compose.keys()
-    owners = {}
+    outputs: dict[str, ResolvedOutput] = {}
+    declared_rules = {}
     conflicts = []
     # Check the reserved namespace even for suppressed-only child output.
     for path in sorted(intended_paths | produced.keys()):
@@ -177,11 +195,17 @@ def analyze_ownership(
                 )
             )
         if rule is not None:
-            owner = _rule_owner(rule)
-            _, issues = strategy_records(path, owner, children_by_name, parent_files)
+            declared_rules[path] = owner = _rule_owner(rule)
+            records, issues = _strategy_records(
+                path, owner, children_by_name, parent_files
+            )
             conflicts.extend(issues)
             if not issues:
-                owners[path] = owner
+                outputs[path] = (
+                    ConcatOutput(owner, rule, tuple(records))
+                    if isinstance(rule, ConcatRule)
+                    else CopyOutput(owner, records[0])
+                )
         elif parent and child_names:
             candidates = ("parent",) + child_names
             conflicts.append(
@@ -190,27 +214,30 @@ def analyze_ownership(
                 )
             )
         elif parent:
-            owners[path] = Owner("parent", ("parent",))
+            outputs[path] = CopyOutput(Owner("parent", ("parent",)), parent_files[path])
         elif active := tuple(passthrough.get(path, ())):
             if len(active) == 1:
-                owners[path] = Owner("child", active)
+                outputs[path] = CopyOutput(
+                    Owner("child", active), children_by_name[active[0]].files[path]
+                )
             else:
                 conflicts.append(
                     OwnershipConflict(path, active, _missing_rule(path, active, parent))
                 )
 
         if reserved:
-            owners.pop(path, None)
+            outputs.pop(path, None)
 
     conflicts.extend(_structural_conflicts(intended_paths))
     return OwnershipAnalysis(
-        MappingProxyType(owners),
+        MappingProxyType(outputs),
         tuple(sorted(conflicts, key=lambda conflict: conflict.path)),
+        MappingProxyType(declared_rules),
     )
 
 
-def require_no_issues(issues: Sequence[OwnershipConflict]) -> None:
-    if issues:
+def require_ownership_map(analysis: OwnershipAnalysis) -> Mapping[str, ResolvedOutput]:
+    if issues := analysis.conflicts:
         details = "\n".join(f"- {issue.path!r}: {issue.reason}" for issue in issues)
         error = (
             ScafConflictError
@@ -218,8 +245,4 @@ def require_no_issues(issues: Sequence[OwnershipConflict]) -> None:
             else ScafValidationError
         )
         raise error(f"Cannot compose project:\n{details}")
-
-
-def require_ownership_map(analysis: OwnershipAnalysis) -> Mapping[str, Owner]:
-    require_no_issues(analysis.conflicts)
     return analysis.by_path

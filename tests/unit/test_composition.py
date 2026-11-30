@@ -7,7 +7,7 @@ from scaf_cli.copier_render import ChildRender
 from scaf_cli.errors import ScafValidationError
 from scaf_cli.inventory import FileRecord
 from scaf_cli.manifest import ComposeManifest, ConcatRule, PreferRule, RenderRule
-from scaf_cli.ownership import Owner, analyze_ownership, require_ownership_map
+from scaf_cli.ownership import analyze_ownership, require_ownership_map
 from scaf_cli.sources import ResolvedSource
 
 PATH = "shared"
@@ -16,7 +16,7 @@ SOURCE = ResolvedSource("local", "local", Path("/child"), None, "branch", "main"
 
 def _assemble(manifest, children, parent):
     ownership = require_ownership_map(analyze_ownership(manifest, children, parent))
-    return compose_files(ownership, manifest, children, parent)
+    return compose_files(ownership)
 
 
 @pytest.mark.parametrize(
@@ -26,12 +26,6 @@ def test_render_preserves_parent_bytes_and_mode(kind, content):
     manifest = ComposeManifest(None, (), {PATH: RenderRule()})
     parent = {PATH: FileRecord(PATH, content, 0o751, kind)}
     assert _assemble(manifest, [], parent) == parent
-
-
-def test_compose_render_rejects_missing_parent_output():
-    manifest = ComposeManifest(None, (), {PATH: RenderRule()})
-    with pytest.raises(ScafValidationError, match="render.*shared.*parent"):
-        compose_files({PATH: Owner("render", ("parent",))}, manifest, [], {})
 
 
 @pytest.mark.parametrize(
@@ -101,10 +95,10 @@ def test_compose_rejects_unavailable_child_sources(strategy, state):
     with pytest.raises(
         ScafValidationError, match=rf"{strategy}.*shared.*python.*{state}"
     ):
-        compose_files({PATH: Owner(strategy, ("python",))}, manifest, children, {})
+        require_ownership_map(analyze_ownership(manifest, children, {}))
 
 
-def test_concat_reports_binary_source_before_and_during_composition():
+def test_concat_reports_binary_source_before_composition():
     manifest = ComposeManifest(None, (), {PATH: ConcatRule(("assets",))})
     child = ChildRender(
         "assets",
@@ -119,8 +113,6 @@ def test_concat_reports_binary_source_before_and_during_composition():
     assert not analysis.by_path
     with pytest.raises(ScafValidationError, match="concat.*shared.*assets.*binary"):
         require_ownership_map(analysis)
-    with pytest.raises(ScafValidationError, match="concat.*shared.*assets.*binary"):
-        compose_files({PATH: Owner("concat", ("assets",))}, manifest, [child], {})
 
 
 @pytest.mark.parametrize(

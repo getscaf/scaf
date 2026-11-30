@@ -361,15 +361,13 @@ def resolve_composition(
 
 def build_compose_candidate(analysis: CompositionAnalysis) -> ComposeCandidate:
     ownership = require_ownership_map(analysis.ownership)
-    files = compose_files(
-        ownership, analysis.manifest, analysis.children, analysis.parent_render.files
-    )
+    files = compose_files(ownership)
     state = build_project_state(
         analysis.manifest,
         analysis.parent,
         {child.name: child.source for child in analysis.children},
         analysis.storable_answers,
-        ownership,
+        {path: output.owner for path, output in ownership.items()},
         files,
         classifications=analysis.classifications,
     )
