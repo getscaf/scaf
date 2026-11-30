@@ -104,9 +104,10 @@ process is using it.
 
 ## Writing a Compose template
 
-The parent has `copier.yaml`, `scaf.yaml` and `template/` at its root. The
-parent's `copier.yaml` sets `_subdirectory: template` and owns all interactive
-questions. Its `scaf.yaml` declares child repositories and refs, maps answers to
+The parent has `copier.yaml` and `scaf.yaml` at its root. The parent's
+`copier.yaml` sets `_subdirectory: template` and owns all interactive questions.
+The `template/` directory can be omitted if there are no parent-rendered files.
+Its `scaf.yaml` declares child repositories and refs, maps answers to
 child questions, classifies child outputs and declares compose rules. A child
 must resolve all its questions from mapped answers and its own defaults.
 The parent and children must resolve to Git commits; local Compose repositories

@@ -69,6 +69,37 @@ def test_create_composes_into_missing_nested_destination(parent, tmp_path, monke
     assert list(destination.parent.iterdir()) == [destination]
 
 
+@pytest.mark.parametrize(
+    "require_render", [False, True], ids=["child-only", "render-rule"]
+)
+def test_create_child_only_parent_without_template_directory(
+    tmp_path, isolate_git_config, capsys, require_render
+):
+    child = create_copier_template(
+        tmp_path / "child", {}, {"child.txt": "child output"}
+    )
+    manifest = {"dependencies": [{"name": "child", "repo": str(child)}]}
+    if require_render:
+        manifest["compose"] = {"parent.txt": {"strategy": "render"}}
+    source = create_copier_template(
+        tmp_path / "parent",
+        {"_subdirectory": "template"},
+        {"scaf.yaml": yaml.safe_dump(manifest)},
+    )
+    assert not (source / "template").exists()
+    destination = tmp_path / "project"
+    args = ["create", str(source), str(destination), "--defaults"]
+    if require_render:
+        assert_cli_error(
+            capsys, args, "ScafValidationError", "missing its required parent output"
+        )
+        assert not destination.exists()
+    else:
+        assert main(args) == 0
+        assert {path.name for path in destination.iterdir()} == {"child.txt", ".scaf"}
+        assert (destination / "child.txt").read_text() == "child output"
+
+
 @pytest.mark.parametrize("template_role", ["parent", "child"])
 def test_create_rejects_rendered_case_aliases_with_identical_bytes(
     parent, tmp_path, monkeypatch, capsys, template_role

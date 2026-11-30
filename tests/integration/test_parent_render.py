@@ -274,6 +274,12 @@ def test_parent_reuses_convergence_rules(
             assert normalized_file_mode(files["out"].mode) == 0o755
 
 
+def test_parent_rejects_regular_file_as_template_subdirectory(parent_template):
+    source = parent_template({}, {"template": "not a directory"})
+    with pytest.raises(ScafValidationError, match="Invalid template subdirectory"):
+        render(source)
+
+
 @pytest.mark.parametrize("kind", ["output", "source", "subdirectory"])
 def test_parent_rejects_unsafe_symlinks(tmp_path, isolate_git_config, kind):
     repo = create_copier_template(

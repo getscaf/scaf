@@ -206,13 +206,20 @@ def _validate_checkout(checkout: Path) -> None:
     visit(checkout, checkout)
 
 
-def _validate_copy_root(checkout: Path, copy_root: Path) -> None:
+def _validate_copy_root(
+    checkout: Path, copy_root: Path, *, allow_missing: bool = False
+) -> bool:
+    """Validate the copy root and report whether it exists."""
     if not copy_root.is_relative_to(checkout):
         raise ScafValidationError(f"Invalid template subdirectory '{copy_root}'.")
     if copy_root != checkout:
         relative = copy_root.relative_to(checkout).as_posix()
-        if inspect_managed_path(checkout, relative).kind != "directory":
+        kind = inspect_managed_path(checkout, relative).kind
+        if allow_missing and kind == "missing":
+            return False
+        if kind != "directory":
             raise ScafValidationError(f"Invalid template subdirectory '{relative}'.")
+    return True
 
 
 def _configure_parent_environment(environment: Environment, scaf: object) -> None:
@@ -669,12 +676,15 @@ class Copier81Compatibility:
         """Render resolved data, opting into strict Compose rules for a parent."""
         self.require_supported_version()
         self._validate_question_checkout(worker)
+        has_parent_files = True
         if parent:
             if worker.template.subdirectory != "template":
                 raise ScafValidationError("Parent _subdirectory must be 'template'.")
             checkout = worker.template.local_abspath
             copy_root = checkout / "template"
-            _validate_copy_root(checkout, copy_root)
+            has_parent_files = _validate_copy_root(
+                checkout, copy_root, allow_missing=True
+            )
             # Pin both cached properties so custom Jinja delimiters cannot
             # reinterpret the literal copy root or the reserved answers path.
             worker.template_copy_root = copy_root
@@ -683,6 +693,8 @@ class Copier81Compatibility:
             )
             _configure_parent_environment(worker.jinja_env, worker.data.get("scaf"))
         self.collect_answers(worker, resolved=True)
+        if not has_parent_files:
+            return
         copy_root = worker.template_copy_root
         if not parent:  # The parent copy root is fixed and already validated.
             _validate_copy_root(worker.template.local_abspath, copy_root)
