@@ -800,7 +800,7 @@ Copier 8.1 renders the task commands while the parent Worker is alive. Scaf then
 
 Tasks run at the sibling staging path `.<destination-name>.scaf-*`, which Scaf renames to the destination only after tasks finish. A task must not write that absolute path into project files. For example, a virtual environment that a task creates records the staging path and breaks after the rename. Templates should leave such steps, for example `uv sync`, to a documented post-create step.
 
-Scaf renders parent files and parent task commands with Copier's `_folder_name` set to the final directory name: the `create` destination name, the project directory name during `update`, and `scaf-preview` during `preview`. `_copier_conf.dst_path` and any other absolute destination path are unsupported in parent templates and tasks, because they name a temporary directory.
+Scaf renders parent files with Copier's `_folder_name` set to the final directory name: the `create` destination name, the project directory name during `update`, and `scaf-preview` during `preview`. It renders parent task commands only during `create`, using the same destination name. `_copier_conf.dst_path` and any other absolute destination path are unsupported in parent templates and tasks, because they name a temporary directory.
 
 A task's in-staging file side effects are not added to managed state. A task-created file remains unmanaged, and a task modification to a managed file appears as a local modification during the first update. Tasks must not modify staged `.scaf/` metadata; Scaf checks it after tasks and raises `ScafTemplateError` if it changed.
 

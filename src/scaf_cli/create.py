@@ -142,6 +142,7 @@ def create_project(options: CreateOptions, invocation_dir: Path) -> None:
                 dispatch.source,
                 AnswerInputs(data, options.defaults, True, False),
                 destination.name,
+                finalize_tasks=True,
             )
         )
         candidate = build_compose_candidate(analysis)

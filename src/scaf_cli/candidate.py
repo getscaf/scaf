@@ -70,6 +70,7 @@ class CandidateRequest:
     parent: ResolvedSource
     answers: AnswerInputs
     folder_name: str
+    finalize_tasks: bool = False
 
 
 @dataclass(frozen=True)
@@ -317,7 +318,11 @@ def resolve_composition(
     )
     context = build_parent_context(children, required_paths)
     rendered_parent = render_parent(
-        parent, questions.render_answers, context, request.folder_name
+        parent,
+        questions.render_answers,
+        context,
+        request.folder_name,
+        finalize_tasks=request.finalize_tasks,
     )
     classifications = {}
     for child in children:

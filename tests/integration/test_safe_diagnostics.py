@@ -239,6 +239,49 @@ def test_online_validate_keeps_child_yaml_location_without_excerpt(tmp_path):
 
 
 @pytest.mark.usefixtures("isolate_git_config")
+@pytest.mark.parametrize("command", ["preview", "update", "create"])
+def test_parent_task_with_undefined_value_only_blocks_create(tmp_path, command):
+    task = ["echo", "{{ private }}", LOOKUP.strip()]
+    config = {
+        "_subdirectory": "template",
+        "private": {"secret": True, "default": SENTINEL},
+    }
+    parent = create_copier_template(
+        tmp_path / "parent", config, {"scaf.yaml": "{}\n", "template/file": "old"}
+    )
+    project = tmp_path / "project"
+    if command == "update":
+        created = scaf(tmp_path, "create", parent, project, "--defaults")
+        assert created.returncode == 0, created.stderr
+    commit_files(
+        parent,
+        {
+            "copier.yaml": yaml.safe_dump({**config, "_tasks": [task]}),
+            "template/file": "new",
+        },
+        "Add an unrenderable create task",
+    )
+
+    if command == "create":
+        assert_safe_failure(
+            scaf(tmp_path, "create", parent, project, "--defaults"),
+            "ScafTemplateError",
+            "Parent task 1",
+            repr(tuple(task)),
+            "UndefinedError",
+        )
+        assert not project.exists()
+    elif command == "preview":
+        result = scaf(tmp_path, "preview", parent, "--defaults")
+        assert result.returncode == 0, result.stderr
+        assert not project.exists()
+    else:
+        result = scaf(project, "update")
+        assert result.returncode == 0, result.stderr
+        assert (project / "file").read_text() == "new"
+
+
+@pytest.mark.usefixtures("isolate_git_config")
 @pytest.mark.parametrize("start", [False, True], ids=["nonzero-exit", "start-failure"])
 def test_parent_task_failure_reports_authored_command_not_rendered_arguments(
     tmp_path, start

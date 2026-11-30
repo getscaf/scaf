@@ -787,12 +787,17 @@ class Copier81Compatibility:
         self.require_supported_version()
         self._validate_tasks(worker)
         result: list[DeferredTask] = []
-        for task in worker.template.tasks:
+        for index, task in enumerate(worker.template.tasks, start=1):
             authored = task.cmd if isinstance(task.cmd, str) else tuple(task.cmd)
-            if isinstance(authored, str):
-                command: str | tuple[str, ...] = worker._render_string(authored)
-            else:
-                command = tuple(worker._render_string(part) for part in authored)
+            try:
+                if isinstance(authored, str):
+                    command: str | tuple[str, ...] = worker._render_string(authored)
+                else:
+                    command = tuple(worker._render_string(part) for part in authored)
+            except Exception as error:
+                raise ScafTemplateError(
+                    f"Parent task {index} ({authored!r}) could not render ({type(error).__name__})."
+                ) from None
             result.append(DeferredTask(command, dict(task.extra_env), authored))
         return tuple(result)
 

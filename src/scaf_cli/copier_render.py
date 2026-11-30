@@ -48,6 +48,8 @@ def render_parent(
     parent_answers: Mapping[str, object],
     scaf_context: Mapping[str, object],
     folder_name: str,
+    *,
+    finalize_tasks: bool = False,
 ) -> ParentRender:
     if (
         normalize_relative_path(folder_name, "parent folder name") != folder_name
@@ -75,7 +77,7 @@ def render_parent(
             ):
                 checkout = worker.template.local_abspath
                 adapter.render_without_tasks(worker, parent=True)
-                tasks = adapter.finalize_tasks(worker)
+                tasks = adapter.finalize_tasks(worker) if finalize_tasks else ()
             _remove_answers_artifacts(root, _PARENT_ANSWERS)
             return ParentRender(collect_files(root), tasks)
         except Exception as error:

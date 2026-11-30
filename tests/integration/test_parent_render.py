@@ -37,8 +37,14 @@ def parent_template(copier_template):
     return make
 
 
-def render(source, answers=None, context=None):
-    return render_parent(source, answers or {}, context or {"scaf": {}}, "my-app")
+def render(source, answers=None, context=None, *, finalize_tasks=False):
+    return render_parent(
+        source,
+        answers or {},
+        context or {"scaf": {}},
+        "my-app",
+        finalize_tasks=finalize_tasks,
+    )
 
 
 def test_parent_renders_only_template_with_final_folder_name_and_flat_answers(
@@ -326,7 +332,7 @@ def test_tasks_render_with_extensions_and_run_only_in_staging(
         },
         {"prefix": "ext-", "template/README.md.jinja": "{{ _folder_name | decorate }}"},
     )
-    result = render(source)
+    result = render(source, finalize_tasks=True)
     assert list(result.files) == ["README.md"]
     assert result.files["README.md"].text == "ext-my-app"
     shell_task, argv_task = result.deferred_tasks
