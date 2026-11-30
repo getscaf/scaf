@@ -2,6 +2,7 @@ import errno
 import os
 import secrets
 import stat
+import subprocess
 import sys
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
@@ -120,6 +121,15 @@ def _remove_verified_directory(
     _rmdir_verified(name, parent_fd, expected)
 
 
+def _creation_mode() -> int:
+    # POSIX only exposes umask via a setter. Read it in a child so no other
+    # thread can create a file while the parent process's mask is cleared.
+    mask = subprocess.check_output(  # nosec B603
+        [sys.executable, "-I", "-S", "-c", "import os; print(os.umask(0))"]
+    )
+    return 0o777 & ~int(mask)
+
+
 @contextmanager
 def claim_copy_destination(destination: Path) -> Iterator[None]:
     """Create the real Copier destination exclusively, removing only our inode on failure."""
@@ -227,7 +237,14 @@ def stage_create(destination: Path, render: Callable[[Path], None]) -> None:
             staging_root = parent / name
             try:
                 render(staging_root)
-                _verify_render_paths(staging_root, destination, parent_fd, expected)
+                try:
+                    mode = _creation_mode()
+                    _verify_render_paths(staging_root, destination, parent_fd, expected)
+                    os.fchmod(staging_fd, mode)
+                except (OSError, subprocess.CalledProcessError, ValueError):
+                    raise ScafTransactionError(
+                        f"Cannot set permissions on staged project {str(staging_root)!r}."
+                    ) from None
                 commit_create(staging_root, destination, parent_fd=parent_fd)
             except BaseException as error:
                 try:

@@ -1,4 +1,5 @@
 import hashlib
+import os
 import stat
 import sys
 import sysconfig
@@ -188,6 +189,18 @@ def test_create_composes_three_children_and_persists_state(
         assert record.mode == stat.S_IMODE(path.stat().st_mode)
         assert bool(record.mode & 0o111) is executable
         assert record.sha256 == hashlib.sha256(content).hexdigest()
+
+
+@pytest.mark.parametrize(("umask", "mode"), [(0o002, 0o775), (0o022, 0o755)])
+def test_create_root_uses_umask(parent, tmp_path, umask, mode):
+    source = parent()
+    project = tmp_path / "project"
+    previous = os.umask(umask)
+    try:
+        assert main(["create", str(source), str(project), "--defaults"]) == 0
+    finally:
+        os.umask(previous)
+    assert stat.S_IMODE(project.stat().st_mode) == mode
 
 
 def test_create_maps_hidden_parent_answers(parent, tmp_path):
