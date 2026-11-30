@@ -223,7 +223,7 @@ def test_status_recovers_prepared_update_before_reporting(
         transaction = prepare_transaction(tmp_path, plan, previous)
         put(tmp_path, "existing/update", b"replacement", 0o644)
         for name, content in serialize_project_state(plan.result_state).items():
-            put(tmp_path / ".scaf", name, content, 0o600)
+            (tmp_path / ".scaf" / name).write_bytes(content)
     monkeypatch.chdir(tmp_path)
 
     assert main(["status"]) == 0

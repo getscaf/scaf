@@ -4,6 +4,7 @@ import stat
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import ExitStack, contextmanager
 from pathlib import Path
+from subprocess import CalledProcessError
 
 from .atomic_fs import creation_mode, rename_directory_noreplace
 from .errors import ScafTransactionError, ScafValidationError
@@ -155,7 +156,7 @@ def stage_create(destination: Path, render: Callable[[Path], None]) -> None:
                     mode = creation_mode(0o777)
                     _verify_render_paths(staging_root, destination, parent_fd, expected)
                     os.fchmod(staging_fd, mode)
-                except (OSError, subprocess.CalledProcessError, ValueError):
+                except (OSError, CalledProcessError, ValueError):
                     raise ScafTransactionError(
                         f"Cannot set permissions on staged project {str(staging_root)!r}."
                     ) from None
