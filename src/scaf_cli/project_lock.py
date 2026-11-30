@@ -72,7 +72,12 @@ def _locked_metadata(root: Directory) -> Iterator[LockedProject]:
     path = root.path / ".scaf" / _LOCK
     with ExitStack() as opened:
         with describe("lock project at", path):
-            metadata = opened.enter_context(root.child(".scaf"))
+            metadata = opened.enter_context(root.child(".scaf", missing_ok=True))
+        if metadata is None:
+            raise ScafValidationError(
+                "This command must run from a Compose project root."
+            )
+        with describe("lock project at", path):
             metadata.verify_binding()
             entry = require_kind(metadata, _LOCK)
             flags = os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK

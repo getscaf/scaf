@@ -876,11 +876,15 @@ def test_mismatched_state_requests_are_rejected_before_resolution(
     assert snapshot(project) == before
 
 
-def test_missing_metadata_is_rejected(tmp_path, monkeypatch, capsys):
+@pytest.mark.parametrize("command", ["status", "update"])
+def test_missing_metadata_is_rejected(command, tmp_path, monkeypatch, capsys):
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(GitClient, "clone", fail_if_called)
-    assert main(["update"]) == 2
-    assert "ScafTransactionError:" in capsys.readouterr().err
+    monkeypatch.setattr("scaf_cli.project_lock.fcntl.flock", fail_if_called)
+    assert main([command]) == 2
+    assert capsys.readouterr().err == (
+        "ScafValidationError: This command must run from a Compose project root.\n"
+    )
     assert not (tmp_path / ".scaf").exists()
 
 
