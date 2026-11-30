@@ -10,7 +10,6 @@ import yaml
 from copier import Worker
 
 from . import parent_tasks, staging
-from .answer_values import exact_values_equal
 from .candidate import (
     AnswerInputs,
     CandidateRequest,
@@ -24,6 +23,7 @@ from .copier_compat import Copier81Compatibility
 from .errors import ScafAnswerError, ScafTemplateError, ScafValidationError
 from .manifest import ManifestLoader, check_yaml_cycles, yaml_error_position
 from .sources import ResolutionWorkspace, ResolvedSource
+from .state_files import yaml_values_equal
 
 
 @dataclass(frozen=True)
@@ -66,7 +66,7 @@ def _merge_create_answers(
     data: dict[str, object], injected: Mapping[str, object]
 ) -> dict[str, object]:
     for key, value in injected.items():
-        if key in data and not exact_values_equal(data[key], value):
+        if key in data and not yaml_values_equal(data[key], value):
             raise ScafAnswerError(
                 f"Answer {key!r} differs between the answers file and injected data; supply it once or make the values match."
             )
