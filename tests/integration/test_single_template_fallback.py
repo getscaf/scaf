@@ -329,15 +329,37 @@ def test_file_url_without_git_suffix_falls_back_at_the_inspected_ref(
     assert (destination / "value").read_text() == "committed"
 
 
-def test_direct_bare_repo_requires_file_url(tmp_path, isolate_git_config, capsys):
+@pytest.mark.parametrize("kind", ["bare", "bundle"])
+def test_local_git_archive_fallback_uses_requested_commit(
+    tmp_path, isolate_git_config, capsys, kind
+):
     source = create_copier_template(tmp_path / "template", {}, {"value": "committed"})
-    bare = tmp_path / "template.git"
-    git(tmp_path, "clone", "--bare", str(source), str(bare))
+    git(source, "switch", "-c", "compose")
+    commit_files(
+        source,
+        {"scaf.yaml": "{}\n", "copier.yaml": "_subdirectory: template\n"},
+        "Add Compose on the default branch only",
+    )
+    if kind == "bare":
+        archive = tmp_path / "template.git"
+        git(tmp_path, "clone", "--bare", str(source), str(archive))
+    else:
+        archive = tmp_path / "template.bundle"
+        git(source, "bundle", "create", str(archive), "--all")
+
     destination = tmp_path / "output"
-    assert create(bare, destination, "--defaults") == 2
-    stderr = capsys.readouterr().err
-    assert "ScafResolveError:" in stderr and "file://" in stderr
-    assert not destination.exists()
+    assert create(archive, destination, "--defaults", "--vcs-ref", "main") == 0
+    assert (destination / "value").read_text() == "committed"
+    assert not (destination / ".scaf").exists()
+    capsys.readouterr()
+
+    composed = tmp_path / "composed"
+    assert create(archive, composed, "--defaults", "--vcs-ref", "compose") == 2
+    assert (
+        "is not a working directory; use a file:// URL for a bare Git repository or bundle."
+        in capsys.readouterr().err
+    )
+    assert not composed.exists()
 
 
 @pytest.mark.parametrize("signal_error", [KeyboardInterrupt, SystemExit])

@@ -52,6 +52,15 @@ class GitClient:
         except ScafResolveError:
             return False
 
+    def is_bundle(self, path: Path) -> bool:
+        if not path.is_file():
+            return False
+        try:
+            self._run(None, "bundle", "list-heads", str(path))
+        except ScafResolveError:
+            return False
+        return True
+
     def has_uncommitted_path(self, path: Path, relative: str) -> bool:
         pathspec = ("--", f":(literal){relative}")
         # Sparse processing can hide skip-worktree on a file that is present.

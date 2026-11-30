@@ -159,7 +159,18 @@ def resolve_dispatch(
         local_root = _local_parent_path(locator, invocation_dir)
         parent_repo = str(local_root)
         if not git.is_repository(local_root):
-            if not local_root.is_dir() or git.is_bare_repository(local_root):
+            bare = git.is_bare_repository(local_root)
+            if not local_root.is_dir() or bare:
+                if (
+                    fallback is not None
+                    and locked is None
+                    and (bare or git.is_bundle(local_root))
+                ):
+                    source = workspace.resolve(
+                        parent_repo, vcs_ref, invocation_dir, allow_local_archive=True
+                    )
+                    if not _has_manifest(source.root):
+                        return _single_dispatch(fallback, source.root, source=source)
                 raise ScafResolveError(
                     f"Template {parent_repo!r} is not a working directory; "
                     "use a file:// URL for a bare Git repository or bundle."

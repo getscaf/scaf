@@ -116,19 +116,20 @@ class ResolutionWorkspace:
         require_clean: bool = True,
         *,
         allow_sparse: bool = False,
+        allow_local_archive: bool = False,
         locked: LockedSource | None = None,
     ) -> ResolvedSource:
         """Resolve against base, not cwd. For a child, pass the parent's original
         local repository root, not its temporary checkout. Dispatch canonicalizes
         relative CLI parent paths before passing them here. Only dispatch may
-        allow sparse sources while it checks a commit for a Compose manifest.
+        allow sparse or clone-only local sources while checking for a Compose manifest.
         """
         resolved_locator = normalize_copier_git_locator(locator)
-        remote = is_remote(resolved_locator)
+        in_clone = is_remote(resolved_locator)
+        head = None
         try:
-            if remote:
+            if in_clone:
                 path = self._clone(resolved_locator)
-                head = None
             else:
                 path = Path(resolved_locator)
                 if resolved_locator.startswith("~"):
@@ -150,17 +151,23 @@ class ResolutionWorkspace:
                         pass
                 resolved_locator = str(path)
                 if not self._git.is_repository(path):
-                    raise ScafResolveError(
-                        "not a Git working tree root; use a file:// URL pointing "
-                        "to a Git repository instead of a bare path or bundle"
-                    )
-                if not allow_sparse and self._git.is_sparse(path):
-                    raise ScafResolveError(
-                        "sparse checkouts are unsupported; use a full clone"
-                    )
-                head = self._git.head(path)
-                if require_clean and not self._git.is_clean(path):
-                    raise ScafResolveError("local Git working tree is dirty")
+                    if not allow_local_archive or not (
+                        self._git.is_bare_repository(path) or self._git.is_bundle(path)
+                    ):
+                        raise ScafResolveError(
+                            "not a Git working tree root; use a file:// URL pointing "
+                            "to a Git repository instead of a bare path or bundle"
+                        )
+                    path = self._clone(resolved_locator)
+                    in_clone = True
+                else:
+                    if not allow_sparse and self._git.is_sparse(path):
+                        raise ScafResolveError(
+                            "sparse checkouts are unsupported; use a full clone"
+                        )
+                    head = self._git.head(path)
+                    if require_clean and not self._git.is_clean(path):
+                        raise ScafResolveError("local Git working tree is dirty")
 
             if (
                 locked is not None
@@ -169,11 +176,11 @@ class ResolutionWorkspace:
                 != _repository_identity(resolved_locator)
             ):
                 locked = None
-            if locked is not None and not remote:
+            if locked is not None and not in_clone:
                 # Verify locked tags and select their successors in one clone,
                 # just as for remote sources, not against separate live refs.
                 path = self._clone(resolved_locator)
-            in_clone = remote or locked is not None
+                in_clone = True
             kind, selected_ref, commit = self._select(
                 path, requested_ref, None if in_clone else head, in_clone, locked=locked
             )

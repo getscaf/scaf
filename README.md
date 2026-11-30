@@ -86,8 +86,9 @@ scaf status
 
 A valid root `scaf.yaml` selects Compose mode. An invalid manifest is an error.
 If there is no manifest, `create` uses trusted Copier directly at the
-requested destination. That fallback supports local non-Git templates and
-retains Copier's native answers file; it does not create Compose state.
+requested destination. That fallback supports local non-Git templates, bare Git
+repositories, and Git bundles. It retains Copier's native answers file and does
+not create Compose state.
 
 **Only use templates you trust.** Compose graph rendering and the single-
 template fallback enable Copier's trusted mode: template extensions execute
