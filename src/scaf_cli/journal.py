@@ -8,9 +8,9 @@ from typing import Literal
 
 from .errors import ScafTransactionError, ScafValidationError
 from .paths import normalize_relative_path, reserved_project_namespace
-from .reconciliation import FileSnapshot, matches_managed
+from .reconciliation import matches_managed
 from .state_files import _is_integer
-from .transaction_fs import Directory
+from .transaction_fs import Directory, FileSnapshot
 from .transaction_state import (
     StateChanges,
     StateSnapshot,

@@ -1,23 +1,86 @@
-"""Descriptor-relative filesystem operations used by update transactions."""
+"""Descriptor-relative filesystem operations for managed project paths."""
 
 import errno
 import os
 import stat
 from collections.abc import Iterator
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, contextmanager, nullcontext
 from dataclasses import dataclass, field
 from functools import partial
 from operator import eq
 from pathlib import Path
+from typing import Literal
 
 from .errors import ScafTransactionError, ScafValidationError
-from .reconciliation import (
-    FileSnapshot,
-    _require_no_case_alias,
-    read_file_at,
-    same_file,
+from .managed_paths import normalized_file_mode
+from .staging import (
+    _DIRECTORY_FLAGS,
+    _PARENT_FLAGS,
+    _require_same_directory,
+    _rmdir_verified,
 )
-from .staging import _DIRECTORY_FLAGS, _require_same_directory, _rmdir_verified
+
+
+@dataclass(frozen=True)
+class FileSnapshot:
+    content: bytes
+    mode: int
+
+
+def same_file(left: FileSnapshot | None, right: FileSnapshot | None) -> bool:
+    if left is None or right is None:
+        return left is right
+    return left.content == right.content and normalized_file_mode(
+        left.mode
+    ) == normalized_file_mode(right.mode)
+
+
+def _check_file_unchanged(expected: os.stat_result, actual: os.stat_result) -> None:
+    if (
+        not os.path.samestat(expected, actual)
+        or actual.st_mode != expected.st_mode
+        or actual.st_size != expected.st_size
+        or actual.st_mtime_ns != expected.st_mtime_ns
+        or actual.st_ctime_ns != expected.st_ctime_ns
+    ):
+        raise ScafValidationError("Current file changed during inspection.")
+
+
+def read_file_at(parent_fd: int, name: str, entry: os.stat_result) -> FileSnapshot:
+    """Read a freshly lstat'ed regular file without following its name."""
+    if not stat.S_ISREG(entry.st_mode):
+        if stat.S_ISLNK(entry.st_mode):
+            kind = "symlink"
+        elif stat.S_ISDIR(entry.st_mode):
+            kind = "directory"
+        else:
+            kind = "special file"
+        raise ScafValidationError(f"Expected a regular file, found {kind}.")
+    # NONBLOCK also avoids hanging if a regular entry became a FIFO.
+    fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent_fd)
+    with os.fdopen(fd, "rb") as current:
+        _check_file_unchanged(entry, os.fstat(fd))
+        snapshot = FileSnapshot(current.read(), stat.S_IMODE(entry.st_mode))
+        _check_file_unchanged(entry, os.lstat(name, dir_fd=parent_fd))
+    return snapshot
+
+
+def _require_no_case_alias(
+    parent_fd: int, name: str, *, alternate: str | None = None
+) -> None:
+    folded = name.casefold()
+    alias = min(
+        (
+            entry
+            for entry in os.listdir(parent_fd)
+            if entry not in (name, alternate) and entry.casefold() == folded
+        ),
+        default=None,
+    )
+    if alias is not None:
+        raise ScafValidationError(
+            f"path component {name!r} collides with existing {alias!r}"
+        )
 
 
 class FileOps:
@@ -64,20 +127,44 @@ def describe(action: str, path: Path) -> Iterator[None]:
         raise ScafTransactionError(f"Cannot {action} {str(path)!r}: {error}") from None
 
 
+# Search-only inspection need not list existing directories. Case checks do.
+Inspection = Literal["search", "list"]
+
+
+def _directory_flags(inspection: Inspection | None) -> int:
+    return _PARENT_FLAGS if inspection == "search" else _DIRECTORY_FLAGS
+
+
+def _unsafe_directory_kind(entry: os.stat_result) -> str:
+    return "symlink" if stat.S_ISLNK(entry.st_mode) else "not a directory"
+
+
 @contextmanager
-def open_project_root(path: Path) -> Iterator["Directory"]:
-    path = path.absolute()
-    with describe("open project root", path):
+def open_project_root(
+    path: Path, *, inspection: Inspection | None = None
+) -> Iterator["Directory"]:
+    inspecting = inspection is not None
+    if not inspecting:
+        path = path.absolute()
+    with nullcontext() if inspecting else describe("open project root", path):
         entry = path.lstat()
-        fd = os.open(path, _DIRECTORY_FLAGS)
+        if inspecting and not stat.S_ISDIR(entry.st_mode):
+            raise ScafValidationError(
+                f"Unsafe project root: {_unsafe_directory_kind(entry)}."
+            )
+        fd = os.open(path, _directory_flags(inspection))
         try:
             _require_same_directory(entry, os.fstat(fd), str(path))
-            _require_same_directory(entry, path.lstat(), str(path))
+            if not inspecting:
+                _require_same_directory(entry, path.lstat(), str(path))
         except BaseException:
             os.close(fd)
             raise
     try:
-        yield Directory(fd, path)
+        directory = Directory(fd, path, inspection=inspection)
+        yield directory
+        if inspecting:
+            directory._verify_root()
     finally:
         os.close(fd)
 
@@ -120,6 +207,8 @@ class Directory:
     fd: int
     path: Path
     ancestor: "Directory | None" = None
+    # Inspection allows search-only opens and reports the original errors.
+    inspection: Inspection | None = None
 
     def entry(self, name: str) -> os.stat_result | None:
         try:
@@ -130,11 +219,20 @@ class Directory:
     def names(self) -> list[str]:
         return sorted(os.listdir(self.fd))
 
+    def _diagnostic(self, action: str, path: Path):
+        return describe(action, path) if self.inspection is None else nullcontext()
+
     def verify_child(self, child: "Directory") -> None:
         name = child.path.name
-        with describe("verify directory", child.path):
+        with self._diagnostic("verify directory", child.path):
             _require_same_directory(
                 os.fstat(child.fd), os.lstat(name, dir_fd=self.fd), name
+            )
+
+    def _verify_root(self) -> None:
+        with self._diagnostic("verify project root", self.path):
+            _require_same_directory(
+                os.fstat(self.fd), self.path.lstat(), str(self.path)
             )
 
     def verify_binding(self) -> None:
@@ -142,10 +240,7 @@ class Directory:
             if current.ancestor is not None:
                 current.ancestor.verify_child(current)
             else:
-                with describe("verify project root", current.path):
-                    _require_same_directory(
-                        os.fstat(current.fd), current.path.lstat(), str(current.path)
-                    )
+                current._verify_root()
 
     def chain(self) -> Iterator["Directory"]:
         current = self
@@ -168,19 +263,25 @@ class Directory:
         if expected is None and missing_ok:
             yield None
             return
+        inspecting = self.inspection is not None
         if expected is not None and not stat.S_ISDIR(expected.st_mode):
+            if inspecting:
+                raise ScafValidationError(
+                    f"Unsafe ancestor: {_unsafe_directory_kind(expected)}."
+                )
             raise ScafValidationError(
                 f"Unsafe directory/ancestor {str(self.path / name)!r}."
             )
-        fd = os.open(name, _DIRECTORY_FLAGS, dir_fd=self.fd)
+        fd = os.open(name, _directory_flags(self.inspection), dir_fd=self.fd)
         try:
             if expected is None:
                 raise ScafValidationError(
                     f"Directory {name!r} appeared during inspection."
                 )
             _require_same_directory(expected, os.fstat(fd), name)
-            directory = Directory(fd, self.path / name, self)
-            self.verify_child(directory)
+            directory = Directory(fd, self.path / name, self, self.inspection)
+            if not inspecting:  # Inspections re-verify the whole path after reading.
+                self.verify_child(directory)
             yield directory
         finally:
             os.close(fd)
@@ -196,19 +297,40 @@ class Directory:
             for part in parts:
                 if check_case:
                     _require_no_case_alias(parent.fd, part)
-                parent = opened.enter_context(parent.child(part, missing_ok=True))
-                if parent is None:
-                    break
-            if parent is not None and check_case:
+                child = opened.enter_context(parent.child(part, missing_ok=True))
+                if child is None:
+                    yield None, name
+                    if self.inspection is not None:
+                        parent._verify_inspected_path(part, None)
+                    return
+                parent = child
+            if check_case:
                 _require_no_case_alias(parent.fd, name)
             yield parent, name
+
+    def _verify_inspected_path(self, name: str, entry: os.stat_result | None) -> None:
+        directories = list(self.chain())
+        directories.reverse()
+        if self.inspection == "list":
+            for ancestor, child in zip(directories, directories[1:]):
+                _require_no_case_alias(ancestor.fd, child.path.name)
+            _require_no_case_alias(self.fd, name)
+        for ancestor, child in zip(directories, directories[1:]):
+            ancestor.verify_child(child)
+        if entry is not None:
+            _check_file_unchanged(entry, os.lstat(name, dir_fd=self.fd))
+        elif self.entry(name) is not None:
+            raise ScafValidationError("Missing path appeared during inspection.")
 
     def snapshot(self, name: str, *, exact_name: bool = False) -> FileSnapshot | None:
         entry = self.entry(name)
         if entry is not None and exact_name and name not in self.names():
             # Case-insensitive filesystems may resolve a differently cased answer name.
             return None
-        return None if entry is None else read_file_at(self.fd, name, entry)
+        result = None if entry is None else read_file_at(self.fd, name, entry)
+        if self.inspection is not None:
+            self._verify_inspected_path(name, entry)
+        return result
 
     def expect_file(
         self,

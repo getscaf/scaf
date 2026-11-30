@@ -6,10 +6,9 @@ user and the template deleted the file, only its managed-state entry is dropped.
 """
 
 import hashlib
-import os
 import stat
 from collections.abc import Iterable, Mapping
-from contextlib import ExitStack
+from contextlib import nullcontext
 from dataclasses import dataclass, replace
 from pathlib import Path
 
@@ -21,14 +20,8 @@ from .paths import (
     normalize_relative_path,
     reserved_project_namespace,
 )
-from .staging import _DIRECTORY_FLAGS, _PARENT_FLAGS, _require_same_directory
 from .state_files import ManagedFileState, ProjectState
-
-
-@dataclass(frozen=True)
-class FileSnapshot:
-    content: bytes
-    mode: int
+from .transaction_fs import Directory, FileSnapshot, open_project_root, same_file
 
 
 @dataclass(frozen=True)
@@ -65,67 +58,11 @@ class ReconciliationPlan:
     result_state: ProjectState
 
 
-def same_file(left: FileSnapshot | None, right: FileSnapshot | None) -> bool:
-    if left is None or right is None:
-        return left is right
-    return left.content == right.content and normalized_file_mode(
-        left.mode
-    ) == normalized_file_mode(right.mode)
-
-
 def matches_managed(snapshot: FileSnapshot, managed: ManagedFileState) -> bool:
     digest = hashlib.sha256(snapshot.content).hexdigest()
     return digest == managed.sha256 and normalized_file_mode(
         snapshot.mode
     ) == normalized_file_mode(managed.mode)
-
-
-def _check_file_unchanged(expected: os.stat_result, actual: os.stat_result) -> None:
-    if (
-        not os.path.samestat(expected, actual)
-        or actual.st_mode != expected.st_mode
-        or actual.st_size != expected.st_size
-        or actual.st_mtime_ns != expected.st_mtime_ns
-        or actual.st_ctime_ns != expected.st_ctime_ns
-    ):
-        raise ScafValidationError("Current file changed during inspection.")
-
-
-def read_file_at(parent_fd: int, name: str, entry: os.stat_result) -> FileSnapshot:
-    """Read a freshly lstat'ed regular file without following its name."""
-    if not stat.S_ISREG(entry.st_mode):
-        if stat.S_ISLNK(entry.st_mode):
-            kind = "symlink"
-        elif stat.S_ISDIR(entry.st_mode):
-            kind = "directory"
-        else:
-            kind = "special file"
-        raise ScafValidationError(f"Expected a regular file, found {kind}.")
-    # NONBLOCK also avoids hanging if a regular entry became a FIFO.
-    fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent_fd)
-    with os.fdopen(fd, "rb") as current:
-        _check_file_unchanged(entry, os.fstat(fd))
-        snapshot = FileSnapshot(current.read(), stat.S_IMODE(entry.st_mode))
-        _check_file_unchanged(entry, os.lstat(name, dir_fd=parent_fd))
-    return snapshot
-
-
-def _require_no_case_alias(
-    parent_fd: int, name: str, *, alternate: str | None = None
-) -> None:
-    folded = name.casefold()
-    alias = min(
-        (
-            entry
-            for entry in os.listdir(parent_fd)
-            if entry not in (name, alternate) and entry.casefold() == folded
-        ),
-        default=None,
-    )
-    if alias is not None:
-        raise ScafValidationError(
-            f"path component {name!r} collides with existing {alias!r}"
-        )
 
 
 def read_snapshot(
@@ -145,74 +82,15 @@ def read_snapshot(
     path = normalize_relative_path(path, "managed path")
     if reserved_project_namespace(path):
         raise ScafValidationError("Path targets reserved project metadata.")
-    components = path.split("/")
-    directory_flags = _DIRECTORY_FLAGS if check_case else _PARENT_FLAGS
-
-    with ExitStack() as opened:
-        pinned_root = None
-        if root_fd is None:
-            root_entry = root.lstat()
-            if not stat.S_ISDIR(root_entry.st_mode):
-                kind = (
-                    "symlink" if stat.S_ISLNK(root_entry.st_mode) else "not a directory"
-                )
-                raise ScafValidationError(f"Unsafe project root: {kind}.")
-            root_fd = os.open(root, directory_flags)
-            opened.callback(os.close, root_fd)
-            pinned_root = os.fstat(root_fd)
-            _require_same_directory(root_entry, pinned_root, str(root))
-
-        parent_fd = root_fd
-        ancestors = []
-        for name in components[:-1]:
-            if check_case:
-                _require_no_case_alias(parent_fd, name)
-            try:
-                expected = os.lstat(name, dir_fd=parent_fd)
-            except FileNotFoundError:
-                entry = None
-                break
-            if not stat.S_ISDIR(expected.st_mode):
-                kind = (
-                    "symlink" if stat.S_ISLNK(expected.st_mode) else "not a directory"
-                )
-                raise ScafValidationError(f"Unsafe ancestor: {kind}.")
-            directory_fd = os.open(name, directory_flags, dir_fd=parent_fd)
-            opened.callback(os.close, directory_fd)
-            _require_same_directory(expected, os.fstat(directory_fd), name)
-            ancestors.append((parent_fd, name, expected))
-            parent_fd = directory_fd
-        else:
-            name = components[-1]
-            if check_case:
-                _require_no_case_alias(parent_fd, name)
-            try:
-                entry = os.lstat(name, dir_fd=parent_fd)
-            except FileNotFoundError:
-                entry = None
-
-        snapshot = None if entry is None else read_file_at(parent_fd, name, entry)
-
-        if check_case:
-            for ancestor_fd, ancestor, _ in ancestors:
-                _require_no_case_alias(ancestor_fd, ancestor)
-            _require_no_case_alias(parent_fd, name)
-        for ancestor_fd, ancestor, expected in ancestors:
-            _require_same_directory(
-                expected, os.lstat(ancestor, dir_fd=ancestor_fd), ancestor
-            )
-        if entry is not None:
-            _check_file_unchanged(entry, os.lstat(name, dir_fd=parent_fd))
-        else:
-            try:
-                os.lstat(name, dir_fd=parent_fd)
-            except FileNotFoundError:
-                pass
-            else:
-                raise ScafValidationError("Missing path appeared during inspection.")
-        if pinned_root is not None:
-            _require_same_directory(root.lstat(), pinned_root, str(root))
-        return snapshot
+    inspection = "list" if check_case else "search"
+    root_context = (
+        open_project_root(root, inspection=inspection)
+        if root_fd is None
+        else nullcontext(Directory(root_fd, root, inspection=inspection))
+    )
+    with root_context as directory:
+        with directory.parent(path, check_case=check_case) as (parent, name):
+            return None if parent is None else parent.snapshot(name)
 
 
 def _mark_candidate_case_collisions(

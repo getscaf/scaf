@@ -11,7 +11,7 @@ from support.copier_templates import create_copier_template
 from support.git_repositories import git
 from support.transaction_projects import fixture_project, put, snapshot
 
-from scaf_cli import reconciliation, status
+from scaf_cli import status, transaction_fs
 from scaf_cli.cli import main
 from scaf_cli.errors import ScafTransactionError
 from scaf_cli.project_lock import project_lock
@@ -165,7 +165,7 @@ def test_status_rejects_root_replacement_without_reading_replacement_files(
     replacement = tmp_path / "replacement"
     replacement_file = put(replacement, "old.txt", b"wrong project", 0o640).stat()
     original_load = status.load_locked_project_state
-    original_read = reconciliation.read_file_at
+    original_read = transaction_fs.read_file_at
     scanned = []
 
     def load_then_replace(project_root):
@@ -179,7 +179,7 @@ def test_status_rejects_root_replacement_without_reading_replacement_files(
         return original_read(parent_fd, name, entry)
 
     monkeypatch.setattr(status, "load_locked_project_state", load_then_replace)
-    monkeypatch.setattr(reconciliation, "read_file_at", record_reads)
+    monkeypatch.setattr(transaction_fs, "read_file_at", record_reads)
 
     with pytest.raises(ScafTransactionError, match="verify project lock"):
         status_project(root)

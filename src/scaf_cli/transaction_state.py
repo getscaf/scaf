@@ -5,14 +5,20 @@ from dataclasses import asdict, dataclass
 import yaml
 
 from .errors import ScafTransactionError, ScafUpdateConflictError, ScafValidationError
-from .reconciliation import FileSnapshot
 from .state_files import (
     ProjectState,
     deserialize_project_state,
     serialize_project_state,
     yaml_values_equal,
 )
-from .transaction_fs import Directory, Progress, describe, restore_file, scratch_name
+from .transaction_fs import (
+    Directory,
+    FileSnapshot,
+    Progress,
+    describe,
+    restore_file,
+    scratch_name,
+)
 
 _BASE_FILES = {"manifest.yml", "lock.yml", "state.json"}
 
