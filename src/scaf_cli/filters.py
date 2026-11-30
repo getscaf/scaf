@@ -3,6 +3,7 @@ import re
 from jinja2 import Environment
 
 from .errors import ScafTemplateError
+from .text_lines import dedupe_line_body
 
 _ATX_HEADING = re.compile(r"^(#{1,6})(?:[ \t]+|$)")
 _FENCE = re.compile(
@@ -92,14 +93,7 @@ def lines_removing(content: str, pattern: str) -> str:
 
 
 def dedupe_lines(content: str) -> str:
-    seen: set[str] = set()
-    result = []
-    for line in content.splitlines(keepends=True):
-        key = line.rstrip("\r\n")
-        if key not in seen:
-            seen.add(key)
-            result.append(line)
-    return "".join(result)
+    return dedupe_line_body(content, set())
 
 
 def register_builtin_filters(environment: Environment) -> None:

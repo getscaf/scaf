@@ -9,7 +9,6 @@ from pathlib import Path
 from typing import Literal
 
 import yaml
-from yaml.error import Mark
 
 from .errors import ScafValidationError
 from .inventory import FileRecord
@@ -21,6 +20,7 @@ from .manifest import (
     PreferRule,
     check_yaml_cycles,
     parse_manifest,
+    yaml_error_position,
 )
 from .ownership import Owner
 from .paths import normalize_relative_path, reserved_project_namespace
@@ -415,15 +415,11 @@ def load_locked_project_state(project_root: Path) -> ProjectState:
         detail = error
         while detail.__cause__ is not None:
             detail = detail.__cause__
-        position = ""
-        if isinstance(detail, json.JSONDecodeError):
-            position = f":{detail.lineno}:{detail.colno}"
-        else:
-            for attribute in ("problem_mark", "context_mark"):
-                mark = getattr(detail, attribute, None)
-                if isinstance(mark, Mark):
-                    position = f":{mark.line + 1}:{mark.column + 1}"
-                    break
+        position = (
+            f":{detail.lineno}:{detail.colno}"
+            if isinstance(detail, json.JSONDecodeError)
+            else yaml_error_position(detail)
+        )
         raise ScafValidationError(
             f"{location}{position}: invalid project state ({type(detail).__name__})"
         ) from None

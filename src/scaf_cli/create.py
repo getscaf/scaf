@@ -7,7 +7,6 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 import yaml
-from yaml.error import Mark
 
 from . import parent_tasks, staging
 from .answer_values import exact_values_equal
@@ -23,7 +22,7 @@ from .candidate import (
 )
 from .copier_compat import Copier81Compatibility
 from .errors import ScafAnswerError, ScafTemplateError, ScafValidationError
-from .manifest import ManifestLoader, check_yaml_cycles
+from .manifest import ManifestLoader, check_yaml_cycles, yaml_error_position
 from .sources import ResolutionWorkspace
 
 
@@ -48,12 +47,7 @@ def load_create_answers(
             check_yaml_cycles(loaded, set(), set())
         except Exception as error:
             # Parser diagnostics (including mark/problem text) may quote input.
-            location = str(path)
-            for attribute in ("problem_mark", "context_mark"):
-                mark = getattr(error, attribute, None)
-                if isinstance(mark, Mark):
-                    location += f":{mark.line + 1}:{mark.column + 1}"
-                    break
+            location = f"{path}{yaml_error_position(error)}"
             raise ScafAnswerError(
                 f"{location}: invalid answers file ({type(error).__name__})"
             ) from None

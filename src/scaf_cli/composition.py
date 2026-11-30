@@ -4,27 +4,17 @@ from typing import TYPE_CHECKING
 from .inventory import FileRecord
 from .manifest import ComposeManifest, ConcatRule
 from .ownership import Owner, require_no_issues, strategy_records
+from .text_lines import dedupe_line_body
 
 if TYPE_CHECKING:
     from .copier_render import ChildRender
 
 
-# All line boundaries recognized by str.splitlines().
-_LINE_ENDINGS = "\n\r\v\f\x1c\x1d\x1e\x85\u2028\u2029"
-
-
 def _concat(path: str, rule: ConcatRule, records: list[FileRecord]) -> FileRecord:
     bodies = [record.text for record in records]
     if rule.dedupe_lines:
-        seen = set()
-        for index, body in enumerate(bodies):
-            kept = []
-            for line in body.splitlines(keepends=True):
-                key = line.rstrip(_LINE_ENDINGS)
-                if key not in seen:
-                    seen.add(key)
-                    kept.append(line)
-            bodies[index] = "".join(kept)
+        seen: set[str] = set()
+        bodies = [dedupe_line_body(body, seen) for body in bodies]
     text = (rule.header or "") + rule.separator.join(bodies)
     return FileRecord(path, text.encode("utf-8"), 0o644, "text")
 

@@ -96,3 +96,7 @@ def test_invalid_regex_is_a_template_error(filters, name, pattern):
 
 def test_dedupe_keeps_first_line_and_its_original_ending(filters):
     assert filters["dedupe_lines"]("z\r\nx\nz\nx\r\n z\r\nlast") == "z\r\nx\n z\r\nlast"
+
+
+def test_dedupe_treats_all_splitlines_boundaries_as_line_endings(filters):
+    assert filters["dedupe_lines"]("a\fother\u2028a\nother\r\n") == "a\fother\u2028"
