@@ -215,7 +215,7 @@ def test_managed_state_records_sorted_paths_exact_hashes_and_modes(candidate):
                 "owner": "prefer",
                 "sources": ["tools"],
                 "sha256": "a8100ae6aa1940d0b663bb31cd466142ebbdbd5187131b92d93818987832eb89",
-                "mode": 488,
+                "mode": 493,
                 "executable": True,
                 "kind": "binary",
             },

@@ -1,4 +1,7 @@
 import hashlib
+import json
+import os
+import stat
 import sys
 import tempfile
 from datetime import date
@@ -51,6 +54,38 @@ def create_project(parent, monkeypatch, *options):
     assert main(["create", str(parent), str(project), "--defaults", *options]) == 0
     monkeypatch.chdir(project)
     return project
+
+
+def test_update_after_checkout_with_different_umask(tmp_path, monkeypatch, capsys):
+    parent = make_parent(tmp_path / "parent", files={"file": "old", "other": "same"})
+    old_umask = os.umask(0o002)
+    try:
+        project = create_project(parent, monkeypatch)
+    finally:
+        os.umask(old_umask)
+    state_path = project / ".scaf/state.json"
+    created_state = json.loads(state_path.read_text())
+    for row in created_state["files"]:
+        path = project / row["path"]
+        assert stat.S_IMODE(path.stat().st_mode) == 0o664
+        path.chmod(0o644)  # A Git checkout under umask 022.
+
+    capsys.readouterr()
+    assert main(["status"]) == 0
+    assert "modified locally" not in capsys.readouterr().out
+    assert all(row["mode"] == 0o644 for row in created_state["files"])
+
+    # Projects created by old versions stored all permission bits.
+    for row in created_state["files"]:
+        row["mode"] = 0o664
+    state_path.write_text(json.dumps(created_state))
+    commit_files(parent, {"template/file": "new"}, "Refresh file")
+
+    assert main(["update"]) == 0
+    assert (project / "file").read_text() == "new"
+    assert all(
+        row["mode"] == 0o644 for row in json.loads(state_path.read_text())["files"]
+    )
 
 
 def test_create_status_unchanged_update_status_with_yaml_date_mapping(

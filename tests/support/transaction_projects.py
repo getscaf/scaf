@@ -3,7 +3,7 @@ import stat
 from pathlib import Path
 
 from scaf_cli.errors import ScafValidationError
-from scaf_cli.managed_paths import inspect_managed_path
+from scaf_cli.managed_paths import inspect_managed_path, normalized_file_mode
 from scaf_cli.reconciliation import (
     DeleteOperation,
     FileSnapshot,
@@ -39,13 +39,14 @@ def load_project_state(project_root: Path) -> ProjectState:
 
 
 def managed(path, content, mode):
+    mode = normalized_file_mode(mode)
     return ManagedFileState(
         path,
         "parent",
         (),
         hashlib.sha256(content).hexdigest(),
         mode,
-        bool(mode & 0o111),
+        mode == 0o755,
         "text",
     )
 

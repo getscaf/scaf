@@ -144,7 +144,7 @@ def test_mixed_plan_uses_candidate_metadata_and_sorted_operations(tmp_path):
     "local, local_mode, incoming, incoming_mode",
     [
         (b"private local data", 0o644, b"private candidate data", 0o644),
-        (b"old", 0o600, b"old", 0o755),
+        (b"old", 0o744, b"new", 0o644),
     ],
 )
 def test_aggregates_conflicts_without_mutation_or_sensitive_data(
@@ -155,7 +155,7 @@ def test_aggregates_conflicts_without_mutation_or_sensitive_data(
         "b-delete": (b"old", 0o644),
         "c-remove-edits": (b"old", 0o755),
         "m-overlap-bytes": (b"private unmanaged data", 0o644),
-        "n-overlap-mode": (b"same", 0o600),
+        "n-overlap-mode": (b"same", 0o700),
         "z-diverged": (local, local_mode),
     }
     for path, (content, mode) in contents.items():

@@ -27,16 +27,17 @@ def apply_operation(
                     raise ScafValidationError("Directory target is no longer absent.")
                 parent.mkdir(name, 0o777, progress)
             elif op.kind == "write":
-                parent.expect_file(name, op.backup)
+                parent.expect_file(name, op.backup, managed=True)
                 parent.write(
                     name,
                     op.candidate,
                     scratch=scratch_name(identifier, op.number),
                     progress=progress,
                     before=op.backup,
+                    managed=True,
                 )
             else:
-                parent.delete_file(name, op.backup, progress=progress)
+                parent.delete_file(name, op.backup, progress=progress, managed=True)
 
 
 def verify_operation(root: Directory, op: Operation, progress: Progress) -> None:
@@ -53,7 +54,7 @@ def verify_operation(root: Directory, op: Operation, progress: Progress) -> None
                 _require_same_directory(progress.created[path], entry, name)
                 parent.verify_binding()
             else:
-                parent.expect_file(name, op.candidate)
+                parent.expect_file(name, op.candidate, managed=True)
 
 
 def restore_operation(
@@ -83,6 +84,7 @@ def restore_operation(
                     op.candidate,
                     scratch,
                     progress,
+                    managed=True,
                 )
                 return
             entry = require_kind(parent, name, is_directory=True)

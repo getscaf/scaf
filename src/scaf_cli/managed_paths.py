@@ -14,6 +14,11 @@ class PathFacts:
     mode: int | None
 
 
+def normalized_file_mode(mode: int) -> int:
+    """Use Git's regular file modes, which track only owner execute permission."""
+    return 0o755 if mode & stat.S_IXUSR else 0o644
+
+
 def _inspect(path: Path) -> PathFacts:
     try:
         mode = path.lstat().st_mode

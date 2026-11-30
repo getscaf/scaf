@@ -1,7 +1,6 @@
 import hashlib
 import json
 import re
-import stat
 from collections.abc import Callable, Mapping
 from dataclasses import asdict, dataclass
 from datetime import datetime
@@ -13,6 +12,7 @@ import yaml
 
 from .errors import ScafValidationError
 from .inventory import FileRecord
+from .managed_paths import normalized_file_mode
 from .manifest import (
     ComposeManifest,
     ConcatRule,
@@ -152,7 +152,7 @@ def build_project_state(
     managed = []
     for path, record in sorted(files.items()):
         owner = ownership[path]
-        mode = stat.S_IMODE(record.mode)
+        mode = normalized_file_mode(record.mode)
         managed.append(
             ManagedFileState(
                 path=managed_state_path(path),
@@ -160,7 +160,7 @@ def build_project_state(
                 sources=tuple(name for name in owner.sources if name != "parent"),
                 sha256=hashlib.sha256(record.content).hexdigest(),
                 mode=mode,
-                executable=bool(mode & 0o111),
+                executable=mode == 0o755,
                 kind=record.kind,
             )
         )
@@ -351,9 +351,11 @@ def _load_files(read: Callable[[str], str]) -> tuple[ManagedFileState, ...]:
             raise ScafValidationError(
                 f"Invalid {invalid} for managed path {path!r} in .scaf/state.json"
             )
+        # Older state recorded all permissions and flagged any execute bit.
+        mode = normalized_file_mode(mode)
         managed.append(
             ManagedFileState(
-                path, owner, tuple(sources), digest, mode, executable, kind
+                path, owner, tuple(sources), digest, mode, mode == 0o755, kind
             )
         )
     for record in managed:

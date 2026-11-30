@@ -15,6 +15,7 @@ from pathlib import Path
 
 from .candidate import ComposeCandidate
 from .errors import ScafUpdateConflictError, ScafValidationError
+from .managed_paths import normalized_file_mode
 from .paths import (
     case_alias_groups,
     normalize_relative_path,
@@ -64,13 +65,19 @@ class ReconciliationPlan:
     result_state: ProjectState
 
 
-def same_file(left: FileSnapshot, right: FileSnapshot) -> bool:
-    return left.content == right.content and left.mode == right.mode
+def same_file(left: FileSnapshot | None, right: FileSnapshot | None) -> bool:
+    if left is None or right is None:
+        return left is right
+    return left.content == right.content and normalized_file_mode(
+        left.mode
+    ) == normalized_file_mode(right.mode)
 
 
 def matches_managed(snapshot: FileSnapshot, managed: ManagedFileState) -> bool:
     digest = hashlib.sha256(snapshot.content).hexdigest()
-    return digest == managed.sha256 and snapshot.mode == managed.mode
+    return digest == managed.sha256 and normalized_file_mode(
+        snapshot.mode
+    ) == normalized_file_mode(managed.mode)
 
 
 def _check_file_unchanged(expected: os.stat_result, actual: os.stat_result) -> None:

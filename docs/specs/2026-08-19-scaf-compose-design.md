@@ -682,7 +682,7 @@ Stores per-managed-file metadata needed for update reconciliation, including:
 - owner kind
 - source children
 - SHA-256 hash over exact file bytes
-- file mode and executable bit
+- file mode and executable bit: as in Git, only owner execute permission is tracked. Mode is stored as `0o755` when executable and `0o644` otherwise. Older stored modes are normalized when read.
 - binary/text classification when needed
 
 ### 10.5 `transactions/`
@@ -738,6 +738,8 @@ If any requested ref cannot be resolved, Scaf raises `ScafResolveError` before r
 9. After all candidate data is durable, atomically rename the journal from `.prepared` to `.committed`, then clean up the terminal journal without changing that suffix.
 
 ### 11.3 Safe Update Rules
+
+Managed-file comparisons use exact content and only the executable bit as defined in §10.4. Writes still use the candidate's rendered mode.
 
 For each managed file:
 

@@ -103,7 +103,7 @@ def test_status_reports_changes_and_deletions_in_path_order(
     (tmp_path / "old.txt").unlink()
     edited = tmp_path / "existing/update"
     if change == "mode":
-        edited.chmod(0o711)
+        edited.chmod(0o651)  # Only the owner execute bit matters to Git.
     else:
         edited.write_bytes(b"private-edited-content")
     monkeypatch.chdir(tmp_path)

@@ -7,10 +7,16 @@ from collections.abc import Iterator
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, field
 from functools import partial
+from operator import eq
 from pathlib import Path
 
 from .errors import ScafTransactionError, ScafValidationError
-from .reconciliation import FileSnapshot, _require_no_case_alias, read_file_at
+from .reconciliation import (
+    FileSnapshot,
+    _require_no_case_alias,
+    read_file_at,
+    same_file,
+)
 from .staging import _DIRECTORY_FLAGS, _require_same_directory, _rmdir_verified
 
 
@@ -211,9 +217,11 @@ class Directory:
         *,
         exact_name: bool = False,
         check_case: bool = False,
+        managed: bool = False,
     ) -> None:
         self.verify_binding()
-        if self.snapshot(name, exact_name=exact_name) != expected:
+        matches = same_file if managed else eq
+        if not matches(self.snapshot(name, exact_name=exact_name), expected):
             raise ScafValidationError(f"Target {str(self.path / name)!r} changed.")
         if check_case:
             _require_no_case_alias(self.fd, name)
@@ -268,6 +276,7 @@ class Directory:
         progress: Progress | None = None,
         before: FileSnapshot | None = None,
         exact_name: bool = False,
+        managed: bool = False,
     ) -> None:
         """Create a new journal file, or durably replace a live file via its sibling."""
         path = self.path / name
@@ -294,7 +303,13 @@ class Directory:
                 os.close(fd)
         if scratch is not None:
             with describe("replace file", path):
-                self.expect_file(name, before, exact_name=exact_name, check_case=True)
+                self.expect_file(
+                    name,
+                    before,
+                    exact_name=exact_name,
+                    check_case=True,
+                    managed=managed,
+                )
                 file_ops.replace(scratch, name, dir_fd=self.fd, path=path)
                 if progress is not None:
                     progress.mutated.add(path)
@@ -308,11 +323,12 @@ class Directory:
         *,
         progress: Progress | None = None,
         exact_name: bool = False,
+        managed: bool = False,
     ) -> None:
         with describe("delete file", self.path / name):
             if progress is not None:
                 progress.record_parent(self, name)
-            self.expect_file(name, before, exact_name=exact_name)
+            self.expect_file(name, before, exact_name=exact_name, managed=managed)
             self.unlink(name, progress=progress)
 
     def unlink(self, name: str, *, progress: Progress | None = None) -> None:
@@ -390,6 +406,7 @@ def restore_file(
     *,
     exact_name: bool = False,
     alternate: str | None = None,
+    managed: bool = False,
 ) -> None:
     """Undo only a recognizable after-state; never infer mutations in live rollback."""
     with describe("restore file", directory.path / name):
@@ -402,17 +419,23 @@ def restore_file(
         _require_no_case_alias(directory.fd, name, alternate=alternate)
         remove_scratch(directory, scratch, progress)
         current = directory.snapshot(name, exact_name=exact_name)
-        if current == before:
+        matches = same_file if managed else eq
+        if matches(current, before):
             # May already be restored by an interrupted rollback whose last
             # directory update was not yet durable.
             directory.sync()
-        elif current != after:
+        elif not matches(current, after):
             raise ScafValidationError(
                 "File matches neither the original nor the candidate state."
             )
         elif before is None:
-            directory.delete_file(name, after, exact_name=exact_name)
+            directory.delete_file(name, after, exact_name=exact_name, managed=managed)
         else:
             directory.write(
-                name, before, scratch=scratch, before=after, exact_name=exact_name
+                name,
+                before,
+                scratch=scratch,
+                before=after,
+                exact_name=exact_name,
+                managed=managed,
             )
