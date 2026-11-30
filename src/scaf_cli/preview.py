@@ -5,8 +5,8 @@ from tempfile import TemporaryDirectory
 from .candidate import (
     AnswerInputs,
     CandidateRequest,
+    resolve_compose_parent,
     resolve_composition,
-    resolve_dispatch,
 )
 from .create import load_create_answers
 from .reports import PreviewReport, SourceSummary
@@ -37,18 +37,11 @@ def preview_parent(options: PreviewOptions, invocation_dir: Path) -> PreviewRepo
         TemporaryDirectory(prefix="scaf-preview-") as scratch,
         ResolutionWorkspace(Path(scratch)) as workspace,
     ):
-        dispatch = resolve_dispatch(
-            workspace,
-            options.parent_repo,
-            options.vcs_ref,
-            invocation_dir,
-            fallback=None,
+        parent = resolve_compose_parent(
+            workspace, options.parent_repo, options.vcs_ref, invocation_dir
         )
-        assert dispatch.source is not None
         analysis = resolve_composition(
-            CandidateRequest(
-                workspace, dispatch.source, inputs, folder_name="scaf-preview"
-            )
+            CandidateRequest(workspace, parent, inputs, folder_name="scaf-preview")
         )
         return PreviewReport(
             _summarize(analysis.parent, options.parent_repo),

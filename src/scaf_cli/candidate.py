@@ -1,7 +1,6 @@
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Literal
 
 from copier import Worker
 
@@ -57,11 +56,12 @@ class FallbackRequest:
 
 
 @dataclass(frozen=True)
-class DispatchResult:
-    mode: Literal["single", "compose"]
-    source: ResolvedSource | None
-    local_root: Path
-    worker: Worker | None
+class SingleTemplate:
+    locator: str
+    ref: str | None = None
+
+
+DispatchResult = ResolvedSource | SingleTemplate | Worker
 
 
 @dataclass(frozen=True)
@@ -102,18 +102,6 @@ def require_parent_config(root: Path) -> None:
         )
 
 
-def _single_dispatch(
-    fallback: FallbackRequest | None,
-    root: Path,
-    *,
-    source: ResolvedSource | None = None,
-    worker: Worker | None = None,
-) -> DispatchResult:
-    if fallback is None:
-        raise ScafValidationError("A Compose parent with a root scaf.yaml is required.")
-    return DispatchResult("single", source, root, worker)
-
-
 def _has_manifest(root: Path) -> bool:
     return inspect_managed_path(root, "scaf.yaml").kind != "missing"
 
@@ -127,7 +115,7 @@ def _local_parent_path(locator: str, invocation_dir: Path) -> Path:
         ) from error
 
 
-def copier_git_locator(locator: str) -> str:
+def _copier_git_locator(locator: str) -> str:
     # Copier 8.1's own locator inference does not recognize all Git transports
     # (e.g. file:// URLs with no .git suffix) or linked Git worktrees.
     if is_remote(locator) or not (Path(locator) / ".git").is_dir():
@@ -139,14 +127,63 @@ def _contain_copier_clones(workspace: ResolutionWorkspace) -> None:
     workspace.enter_context(Copier81Compatibility.clone_directories(workspace.root))
 
 
+def _require_committed_manifest(git: GitClient, root: Path) -> None:
+    if git.has_uncommitted_path(root, "scaf.yaml"):
+        raise ScafResolveError(
+            f"Local Git parent {str(root)!r} is dirty: commit scaf.yaml first."
+        )
+
+
+def _require_compose_config(root: Path, manifest_kind: str) -> None:
+    if manifest_kind == "missing":
+        raise ScafValidationError("A Compose parent with a root scaf.yaml is required.")
+    if manifest_kind != "regular":
+        raise ScafValidationError(
+            "A Compose parent's scaf.yaml must be a regular file."
+        )
+    require_parent_config(root)
+
+
+def resolve_compose_parent(
+    workspace: ResolutionWorkspace,
+    repo: str,
+    ref: str | None,
+    base: Path,
+    *,
+    locked: LockedSource | None = None,
+) -> ResolvedSource:
+    """Resolve a Compose-only parent without preparing a single-template copy."""
+    _contain_copier_clones(workspace)
+    locator = normalize_copier_git_locator(repo)
+    if not is_remote(locator):
+        root = _local_parent_path(locator, base)
+        git = GitClient(scratch_root=workspace.root)
+        if git.is_repository(root):
+            _require_committed_manifest(git, root)
+        elif (
+            locked is None
+            and root.is_dir()
+            and not git.is_bare_repository(root)
+            and not _has_manifest(root)
+        ):
+            # Preserve the validation error for local, non-Git single templates.
+            raise ScafValidationError(
+                "A Compose parent with a root scaf.yaml is required."
+            )
+        repo = str(root)
+    source = workspace.resolve(repo, ref, base, require_clean=True, locked=locked)
+    _require_compose_config(
+        source.root, inspect_managed_path(source.root, "scaf.yaml").kind
+    )
+    return source
+
+
 def resolve_dispatch(
     workspace: ResolutionWorkspace,
     parent_repo: str,
     vcs_ref: str | None,
     invocation_dir: Path,
-    fallback: FallbackRequest | None,
-    *,
-    locked: LockedSource | None = None,
+    fallback: FallbackRequest,
 ) -> DispatchResult:
     """Dispatch from a stable tree, retaining the single local HEAD worker if needed."""
     _contain_copier_clones(workspace)
@@ -161,59 +198,47 @@ def resolve_dispatch(
         if not git.is_repository(local_root):
             bare = git.is_bare_repository(local_root)
             if not local_root.is_dir() or bare:
-                if (
-                    fallback is not None
-                    and locked is None
-                    and (bare or git.is_bundle(local_root))
-                ):
+                if bare or git.is_bundle(local_root):
                     source = workspace.resolve(
                         parent_repo, vcs_ref, invocation_dir, allow_local_archive=True
                     )
                     if not _has_manifest(source.root):
-                        return _single_dispatch(fallback, source.root, source=source)
+                        return SingleTemplate(
+                            _copier_git_locator(source.resolved_locator), source.commit
+                        )
                 raise ScafResolveError(
                     f"Template {parent_repo!r} is not a working directory; "
                     "use a file:// URL for a bare Git repository or bundle."
                 )
-            if locked is not None or _has_manifest(local_root):
+            if _has_manifest(local_root):
                 raise ScafResolveError(
                     f"Compose parent {parent_repo!r} must be a clean Git working tree."
                 )
-            return _single_dispatch(fallback, local_root)
+            return SingleTemplate(parent_repo)
 
-        if git.has_uncommitted_path(local_root, "scaf.yaml"):
-            raise ScafResolveError(
-                f"Local Git parent {parent_repo!r} is dirty: commit scaf.yaml first."
-            )
-
-        if fallback is not None and (
-            vcs_ref == "HEAD"
-            or (
-                vcs_ref is None
-                and highest_release_tag(git.list_refs(local_root, "refs/tags")) is None
-            )
+        _require_committed_manifest(git, local_root)
+        if vcs_ref == "HEAD" or (
+            vcs_ref is None
+            and highest_release_tag(git.list_refs(local_root, "refs/tags")) is None
         ):
             worker = workspace.enter_context(
-                fallback.worker(copier_git_locator(parent_repo), "HEAD")
+                fallback.worker(_copier_git_locator(parent_repo), "HEAD")
             )
             snapshot = Copier81Compatibility.template_snapshot(worker)
             if not _has_manifest(snapshot):
-                return _single_dispatch(fallback, snapshot, worker=worker)
+                return worker
             compose_snapshot = snapshot
 
     source = workspace.resolve(
         parent_repo,
         vcs_ref,
         invocation_dir,
-        require_clean=locked is not None,
-        allow_sparse=locked is None,
-        locked=locked,
+        require_clean=False,
+        allow_sparse=True,
     )
     manifest = inspect_managed_path(source.root, "scaf.yaml")
-    if (
-        locked is None
-        and local_root is not None
-        and (compose_snapshot is not None or manifest.kind != "missing")
+    if local_root is not None and (
+        compose_snapshot is not None or manifest.kind != "missing"
     ):
         if git.is_sparse(local_root):
             raise ScafResolveError(
@@ -230,13 +255,11 @@ def resolve_dispatch(
             f"Local Git parent {parent_repo!r} changed during dispatch; retry create."
         )
     if manifest.kind == "missing":
-        return _single_dispatch(fallback, source.root, source=source)
-    if manifest.kind != "regular":
-        raise ScafValidationError(
-            "A Compose parent's scaf.yaml must be a regular file."
+        return SingleTemplate(
+            _copier_git_locator(source.resolved_locator), source.commit
         )
-    require_parent_config(source.root)
-    return DispatchResult("compose", source, source.root, None)
+    _require_compose_config(source.root, manifest.kind)
+    return source
 
 
 def resolve_child(
@@ -274,7 +297,7 @@ def resolve_composition(
     _contain_copier_clones(request.workspace)
     parent = request.parent
     manifest = load_manifest(parent.root, __version__)
-    # Update can enter the pipeline with an already resolved source.
+    # Direct callers can pass a source resolved without Compose checks.
     require_parent_config(parent.root)
     selections = []
     inputs = request.answers

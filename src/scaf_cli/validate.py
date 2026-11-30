@@ -1,7 +1,7 @@
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from .candidate import require_parent_config, resolve_child, resolve_dispatch
+from .candidate import require_parent_config, resolve_child, resolve_compose_parent
 from .copier_questions import validate_questions
 from .errors import ScafValidationError
 from .managed_paths import inspect_managed_path
@@ -56,11 +56,7 @@ def validate_parent(
         TemporaryDirectory(prefix="scaf-validate-") as scratch,
         ResolutionWorkspace(Path(scratch)) as workspace,
     ):
-        dispatch = resolve_dispatch(
-            workspace, locator, None, invocation_dir, fallback=None
-        )
-        parent = dispatch.source
-        assert parent is not None
+        parent = resolve_compose_parent(workspace, locator, None, invocation_dir)
         manifest = load_manifest(parent.root, __version__)
         validate_questions(parent, {})
         for spec in manifest.dependencies:

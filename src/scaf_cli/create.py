@@ -7,23 +7,23 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 import yaml
+from copier import Worker
 
 from . import parent_tasks, staging
 from .answer_values import exact_values_equal
 from .candidate import (
     AnswerInputs,
     CandidateRequest,
-    DispatchResult,
     FallbackRequest,
+    SingleTemplate,
     build_compose_candidate,
-    copier_git_locator,
     resolve_composition,
     resolve_dispatch,
 )
 from .copier_compat import Copier81Compatibility
 from .errors import ScafAnswerError, ScafTemplateError, ScafValidationError
 from .manifest import ManifestLoader, check_yaml_cycles, yaml_error_position
-from .sources import ResolutionWorkspace
+from .sources import ResolutionWorkspace, ResolvedSource
 
 
 @dataclass(frozen=True)
@@ -93,21 +93,13 @@ def _snapshot_metadata(staging_root: Path) -> dict[str, tuple[int, bytes | None]
     return snapshot
 
 
-def _copy_single(dispatch: DispatchResult, fallback: FallbackRequest) -> None:
+def _copy_single(dispatch: SingleTemplate | Worker, fallback: FallbackRequest) -> None:
     adapter = Copier81Compatibility()
     with adapter.task_path(sysconfig.get_path("scripts")), adapter.translate_errors():
-        if dispatch.worker is not None:
-            adapter.run_single_copy(dispatch.worker)
+        if isinstance(dispatch, Worker):
+            adapter.run_single_copy(dispatch)
             return
-        source = dispatch.source
-        locator = (
-            str(dispatch.local_root)
-            if source is None
-            else copier_git_locator(source.resolved_locator)
-        )
-        with fallback.worker(
-            locator, None if source is None else source.commit
-        ) as worker:
+        with fallback.worker(dispatch.locator, dispatch.ref) as worker:
             adapter.template_snapshot(worker)
             adapter.run_single_copy(worker)
 
@@ -131,15 +123,14 @@ def create_project(options: CreateOptions, invocation_dir: Path) -> None:
         dispatch = resolve_dispatch(
             workspace, options.parent_repo, options.vcs_ref, invocation_dir, fallback
         )
-        if dispatch.mode == "single":
+        if not isinstance(dispatch, ResolvedSource):
             _copy_single(dispatch, fallback)
             return
 
-        assert dispatch.source is not None
         analysis = resolve_composition(
             CandidateRequest(
                 workspace,
-                dispatch.source,
+                dispatch,
                 AnswerInputs(data, options.defaults, True, False),
                 destination.name,
                 finalize_tasks=True,

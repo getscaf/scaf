@@ -5,8 +5,8 @@ from .candidate import (
     AnswerInputs,
     CandidateRequest,
     build_compose_candidate,
+    resolve_compose_parent,
     resolve_composition,
-    resolve_dispatch,
 )
 from .project_lock import project_lock
 from .reconciliation import plan_reconciliation
@@ -38,17 +38,16 @@ def update_project(project_root: Path, vcs_ref: str | None) -> None:
             TemporaryDirectory(prefix="scaf-update-") as scratch,
             ResolutionWorkspace(Path(scratch)) as workspace,
         ):
-            dispatch = resolve_dispatch(
+            parent = resolve_compose_parent(
                 workspace,
                 parent_request["repo"],
                 effective_ref,
                 project_root,
-                fallback=None,
                 locked=_locked_source(previous.lock["parent"], repo=None),
             )
             request = CandidateRequest(
                 workspace,
-                dispatch.source,
+                parent,
                 AnswerInputs(
                     previous.answers["parent"],
                     defaults=True,

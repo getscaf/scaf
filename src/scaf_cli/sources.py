@@ -120,9 +120,9 @@ class ResolutionWorkspace:
         locked: LockedSource | None = None,
     ) -> ResolvedSource:
         """Resolve against base, not cwd. For a child, pass the parent's original
-        local repository root, not its temporary checkout. Dispatch canonicalizes
-        relative CLI parent paths before passing them here. Only dispatch may
-        allow sparse or clone-only local sources while checking for a Compose manifest.
+        local repository root, not its temporary checkout. Parent resolvers
+        canonicalize relative CLI parent paths before passing them here. Only create
+        dispatch may allow sparse or clone-only local sources when checking for a manifest.
         """
         resolved_locator = normalize_copier_git_locator(locator)
         in_clone = is_remote(resolved_locator)
