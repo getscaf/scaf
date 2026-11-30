@@ -13,6 +13,7 @@ from support.copier_templates import create_copier_template
 from support.git_repositories import git
 from support.transaction_projects import load_project_state
 
+from scaf_cli import copier_compat
 from scaf_cli.cli import main
 from scaf_cli.managed_paths import normalized_file_mode
 
@@ -66,6 +67,40 @@ def test_create_composes_into_missing_nested_destination(parent, tmp_path, monke
     assert (destination / "name").read_text() == "proj"
     assert (destination / ".scaf/state.json").is_file()
     assert list(destination.parent.iterdir()) == [destination]
+
+
+@pytest.mark.parametrize("template_role", ["parent", "child"])
+def test_create_rejects_rendered_case_aliases_with_identical_bytes(
+    parent, tmp_path, monkeypatch, capsys, template_role
+):
+    files = {"{{ 'foo' | upper }}.jinja": "same", "{{ 'foo' }}.jinja": "same"}
+    if template_role == "parent":
+        source = parent(
+            files={f"template/{path}": body for path, body in files.items()}
+        )
+    else:
+        child = create_copier_template(tmp_path / "child", {}, files)
+        source = parent(dependencies=[{"name": "child", "repo": str(child)}])
+
+    inspect = copier_compat.inspect_managed_path
+
+    def case_insensitive_inspect(root, path):
+        if path in {"FOO", "foo"}:
+            for spelling in ("FOO", "foo"):
+                facts = inspect(root, spelling)
+                if facts.kind == "regular":
+                    return facts
+        return inspect(root, path)
+
+    monkeypatch.setattr(copier_compat, "inspect_managed_path", case_insensitive_inspect)
+    destination = tmp_path / "project"
+    assert_cli_error(
+        capsys,
+        ["create", str(source), str(destination), "--defaults"],
+        "ScafConflictError",
+        "Rendered paths collide ignoring case",
+    )
+    assert not destination.exists()
 
 
 @pytest.mark.usefixtures("resolution_scratch")

@@ -31,6 +31,7 @@ from yamlinclude.readers import get_reader_class_by_name, get_reader_class_by_pa
 
 from .errors import (
     ScafAnswerError,
+    ScafConflictError,
     ScafError,
     ScafResolveError,
     ScafTemplateError,
@@ -39,7 +40,7 @@ from .errors import (
 from .filters import register_builtin_filters
 from .managed_paths import claim_copy_destination, inspect_managed_path
 from .manifest import yaml_error_position
-from .paths import normalize_relative_path
+from .paths import case_alias_groups, normalize_relative_path
 
 
 def render_diagnostic(error: Exception, checkout: Path | None, fallback: str) -> str:
@@ -694,6 +695,32 @@ class Copier81Compatibility:
         solve_conflict = worker._solve_render_conflict
         render_path = worker._render_path
         render_file = worker._render_file
+        rendered_prefixes: dict[str, tuple[str, Path]] = {}
+
+        def checked_render_path(source: Path) -> Path | None:
+            output = (
+                parent_paths.get(source)
+                if parent_paths is not None
+                else render_path(source)
+            )
+            if output is None or output == Path(".") or worker.match_exclude(output):
+                return output
+            normalized = normalize_relative_path(output.as_posix(), "rendered path")
+            prefix = ""
+            for part in normalized.split("/"):
+                prefix = f"{prefix}/{part}" if prefix else part
+                earlier, earlier_source = rendered_prefixes.setdefault(
+                    prefix.casefold(), (prefix, source)
+                )
+                if prefix != earlier and next(
+                    case_alias_groups((earlier, prefix)), None
+                ):
+                    # Report authored names, not answers interpolated into output paths.
+                    raise ScafConflictError(
+                        "Rendered paths collide ignoring case: sources "
+                        f"{earlier_source.as_posix()!r} and {source.as_posix()!r}."
+                    )
+            return output
 
         def checked_render_allowed(path: Path, **kwargs: object) -> bool:
             is_dir = kwargs.get("is_dir", False)
@@ -728,16 +755,16 @@ class Copier81Compatibility:
 
         worker._render_allowed = checked_render_allowed
         worker._solve_render_conflict = reject_conflict
+        worker._render_path = checked_render_path
         if parent_paths is not None:
-            worker._render_path = parent_paths.get
             worker._render_file = render_parent_file
         try:
             worker._render_folder(copy_root)
         finally:
             worker._solve_render_conflict = solve_conflict
             worker._render_allowed = render_allowed
+            worker._render_path = render_path
             if parent_paths is not None:
-                worker._render_path = render_path
                 worker._render_file = render_file
 
     def parent_answer_context(
