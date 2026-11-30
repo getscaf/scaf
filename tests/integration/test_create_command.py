@@ -14,6 +14,7 @@ from support.git_repositories import git
 from support.transaction_projects import load_project_state
 
 from scaf_cli.cli import main
+from scaf_cli.managed_paths import normalized_file_mode
 
 pytestmark = pytest.mark.filterwarnings(
     "ignore:GitWildMatchPattern .* is deprecated:DeprecationWarning:pathspec"
@@ -186,7 +187,7 @@ def test_create_composes_three_children_and_persists_state(
             executable,
             kind,
         )
-        assert record.mode == stat.S_IMODE(path.stat().st_mode)
+        assert record.mode == normalized_file_mode(path.stat().st_mode)
         assert bool(record.mode & 0o111) is executable
         assert record.sha256 == hashlib.sha256(content).hexdigest()
 
