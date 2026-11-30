@@ -286,7 +286,7 @@ else:
 @pytest.mark.parametrize(
     "damage, error_class, location",
     [
-        ("missing metadata", "ScafTransactionError", ".scaf"),
+        ("missing metadata", "ScafValidationError", "Compose project root"),
         ("missing state", "ScafValidationError", "state.json"),
         ("malformed answer", "ScafValidationError", "parent.yml"),
     ],
