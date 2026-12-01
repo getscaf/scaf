@@ -610,6 +610,7 @@ def test_candidate_analysis_and_assembly_do_not_touch_destination(parent, tmp_pa
         AnswerInputs,
         CandidateRequest,
         build_compose_candidate,
+        resolve_compose_parent,
         resolve_composition,
     )
     from scaf_cli.sources import ResolutionWorkspace
@@ -632,11 +633,11 @@ def test_candidate_analysis_and_assembly_do_not_touch_destination(parent, tmp_pa
     )
     destination = tmp_path / "output"
     with ResolutionWorkspace(tmp_path / "sources") as workspace:
-        source = workspace.resolve(str(repo), None, tmp_path)
+        resolved = resolve_compose_parent(workspace, str(repo), None, tmp_path)
         analysis = resolve_composition(
             CandidateRequest(
                 workspace,
-                source,
+                resolved,
                 AnswerInputs({}, True, False, False),
                 destination.name,
             )
@@ -781,7 +782,12 @@ def test_malformed_compose_parent_tasks_use_same_validation(parent, tmp_path, ca
 def test_direct_composition_clone_failure_leaves_no_temporary_checkout(
     parent, tmp_path
 ):
-    from scaf_cli.candidate import AnswerInputs, CandidateRequest, resolve_composition
+    from scaf_cli.candidate import (
+        AnswerInputs,
+        CandidateRequest,
+        resolve_compose_parent,
+        resolve_composition,
+    )
     from scaf_cli.errors import ScafResolveError
     from scaf_cli.sources import ResolutionWorkspace
 
@@ -797,11 +803,11 @@ def test_direct_composition_clone_failure_leaves_no_temporary_checkout(
     assert not git(repo, "status", "--porcelain")
     workspace_root = tmp_path / "workspace"
     with ResolutionWorkspace(workspace_root) as workspace:
-        source = workspace.resolve(str(repo), None, tmp_path)
+        resolved = resolve_compose_parent(workspace, str(repo), None, tmp_path)
         with pytest.raises(ScafResolveError, match="Cannot snapshot template"):
             resolve_composition(
                 CandidateRequest(
-                    workspace, source, AnswerInputs({}, True, False, False), "project"
+                    workspace, resolved, AnswerInputs({}, True, False, False), "project"
                 )
             )
     assert not list(workspace_root.iterdir())

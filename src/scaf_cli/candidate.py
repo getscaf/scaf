@@ -61,13 +61,21 @@ class SingleTemplate:
     ref: str | None = None
 
 
-DispatchResult = ResolvedSource | SingleTemplate | Worker
+@dataclass(frozen=True)
+class ResolvedParent:
+    """A pinned Compose source and its statically validated Copier declarations."""
+
+    source: ResolvedSource
+    config: Mapping[str, object]
+
+
+DispatchResult = ResolvedParent | SingleTemplate | Worker
 
 
 @dataclass(frozen=True)
 class CandidateRequest:
     workspace: ResolutionWorkspace
-    parent: ResolvedSource
+    parent: ResolvedParent
     answers: AnswerInputs
     folder_name: str
     finalize_tasks: bool = False
@@ -92,17 +100,16 @@ class ComposeCandidate:
     state: ProjectState
 
 
-def require_parent_config(root: Path) -> None:
+def require_parent_config(root: Path) -> Mapping[str, object]:
     config = inspect_managed_path(root, "copier.yaml")
     if config.kind != "regular":
         raise ScafValidationError("A Compose parent must have a root copier.yaml file.")
-    if (
-        Copier81Compatibility.parent_config(config.path).get("_subdirectory")
-        != "template"
-    ):
+    declarations = Copier81Compatibility.parent_config(config.path)
+    if declarations.get("_subdirectory") != "template":
         raise ScafValidationError(
             "Set _subdirectory: template in the parent copier.yaml."
         )
+    return declarations
 
 
 def _has_manifest(root: Path) -> bool:
@@ -137,14 +144,16 @@ def _require_committed_manifest(git: GitClient, root: Path) -> None:
         )
 
 
-def _require_compose_config(root: Path, manifest_kind: str) -> None:
+def _resolved_compose_parent(
+    source: ResolvedSource, manifest_kind: str
+) -> ResolvedParent:
     if manifest_kind == "missing":
         raise ScafValidationError("A Compose parent with a root scaf.yaml is required.")
     if manifest_kind != "regular":
         raise ScafValidationError(
             "A Compose parent's scaf.yaml must be a regular file."
         )
-    require_parent_config(root)
+    return ResolvedParent(source, require_parent_config(source.root))
 
 
 def resolve_compose_parent(
@@ -154,7 +163,7 @@ def resolve_compose_parent(
     base: Path,
     *,
     locked: LockedSource | None = None,
-) -> ResolvedSource:
+) -> ResolvedParent:
     """Resolve a Compose-only parent without preparing a single-template copy."""
     _contain_copier_clones(workspace)
     locator = normalize_copier_git_locator(repo)
@@ -175,10 +184,9 @@ def resolve_compose_parent(
             )
         repo = str(root)
     source = workspace.resolve(repo, ref, base, require_clean=True, locked=locked)
-    _require_compose_config(
-        source.root, inspect_managed_path(source.root, "scaf.yaml").kind
+    return _resolved_compose_parent(
+        source, inspect_managed_path(source.root, "scaf.yaml").kind
     )
-    return source
 
 
 def resolve_dispatch(
@@ -261,8 +269,7 @@ def resolve_dispatch(
         return SingleTemplate(
             _copier_git_locator(source.resolved_locator), source.commit
         )
-    _require_compose_config(source.root, manifest.kind)
-    return source
+    return _resolved_compose_parent(source, manifest.kind)
 
 
 def resolve_child(
@@ -303,10 +310,8 @@ def resolve_composition(
     locked_children: Mapping[str, LockedSource] | None = None,
 ) -> CompositionAnalysis:
     _contain_copier_clones(request.workspace)
-    parent = request.parent
+    parent = request.parent.source
     manifest = load_manifest(parent.root, __version__)
-    # Direct callers can pass a source resolved without Compose checks.
-    require_parent_config(parent.root)
     selections = []
     inputs = request.answers
     with parent_questions(

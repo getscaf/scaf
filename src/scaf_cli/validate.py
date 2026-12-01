@@ -129,7 +129,7 @@ def validate_parent(
         except (OSError, RuntimeError, ValueError) as error:
             raise ScafResolveError(f"Cannot resolve {locator!r}: {error}") from error
     with _validation_workspace() as workspace:
-        parent = resolve_compose_parent(workspace, repo, None, invocation_dir)
+        parent = resolve_compose_parent(workspace, repo, None, invocation_dir).source
         manifest = load_manifest(parent.root, __version__)
         validate_questions(parent, {})
         _validate_children(workspace, parent, manifest)

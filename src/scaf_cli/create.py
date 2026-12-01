@@ -14,6 +14,7 @@ from .candidate import (
     AnswerInputs,
     CandidateRequest,
     FallbackRequest,
+    ResolvedParent,
     SingleTemplate,
     build_compose_candidate,
     resolve_composition,
@@ -22,7 +23,7 @@ from .candidate import (
 from .copier_compat import Copier81Compatibility
 from .errors import ScafAnswerError, ScafTemplateError, ScafValidationError
 from .manifest import ManifestLoader, check_yaml_cycles, yaml_error_position
-from .sources import ResolutionWorkspace, ResolvedSource
+from .sources import ResolutionWorkspace
 from .state_files import yaml_values_equal
 
 
@@ -132,20 +133,18 @@ def create_project(options: CreateOptions, invocation_dir: Path) -> None:
         dispatch = resolve_dispatch(
             workspace, options.parent_repo, options.vcs_ref, invocation_dir, fallback
         )
-        if not isinstance(dispatch, ResolvedSource):
+        if not isinstance(dispatch, ResolvedParent):
             _copy_single(
                 dispatch, replace(fallback, data=_merge_create_answers(data, injected))
             )
             return
 
-        if "is_project_slug" in injected:
-            config = Copier81Compatibility.parent_config(dispatch.root / "copier.yaml")
-            if "is_project_slug" not in config:
-                injected = {
-                    key: value
-                    for key, value in injected.items()
-                    if key != "is_project_slug"
-                }
+        if "is_project_slug" in injected and "is_project_slug" not in dispatch.config:
+            injected = {
+                key: value
+                for key, value in injected.items()
+                if key != "is_project_slug"
+            }
         data = _merge_create_answers(data, injected)
         analysis = resolve_composition(
             CandidateRequest(
