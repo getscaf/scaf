@@ -26,8 +26,8 @@ from scaf_cli.reconciliation import ReconciliationPlan
 from scaf_cli.recovery import recover_transactions
 from scaf_cli.state_files import ProjectState
 from scaf_cli.transactions import (
+    PreparedTransaction,
     commit_transaction,
-    load_prepared_transaction,
     prepare_transaction,
 )
 
@@ -78,7 +78,7 @@ class ProjectImages:
 
 def _prepared(root):
     (journal,) = (root / ".scaf/transactions").glob("*.prepared")
-    return load_prepared_transaction(journal, root)
+    return PreparedTransaction(journal.stem, root, journal)
 
 
 @pytest.fixture(scope="module")

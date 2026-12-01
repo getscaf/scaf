@@ -8,6 +8,7 @@ import pytest
 from support.failing_file_ops import FailingFileOps
 from support.transaction_projects import (
     fixture_project,
+    load_prepared_journal,
     load_project_state,
     managed,
     put,
@@ -25,11 +26,7 @@ from scaf_cli.reconciliation import (
 )
 from scaf_cli.recovery import recover_transactions
 from scaf_cli.state_files import write_project_state
-from scaf_cli.transactions import (
-    commit_transaction,
-    load_prepared_transaction,
-    prepare_transaction,
-)
+from scaf_cli.transactions import commit_transaction, prepare_transaction
 
 
 @pytest.fixture
@@ -60,7 +57,7 @@ def test_prepare_journals_verified_bytes_modes_and_order(
     trace = inject(monkeypatch)
     with project_lock(tmp_path):
         transaction = prepare_transaction(tmp_path, plan, previous)
-        loaded = load_prepared_transaction(transaction.journal_root, tmp_path)
+        journal = load_prepared_journal(transaction.journal_root, tmp_path)
     identifier = transaction.identifier
     root = transaction.journal_root
     assert journals(tmp_path) == [f"{identifier}.prepared"]
@@ -113,15 +110,12 @@ def test_prepare_journals_verified_bytes_modes_and_order(
     assert (
         root / "result-state/answers/parent.yml"
     ).read_bytes() == b"value: private-new\n"
-    create, update, delete = plan.operations
-    assert loaded.plan == replace(
-        plan,
-        operations=(
-            create,
-            replace(update, candidate=replace(update.candidate, mode=0o640)),
-            delete,
-        ),
-    )
+    create, update, _ = plan.operations
+    assert [op.candidate for op in journal.operations if op.kind == "write"] == [
+        create.candidate,
+        replace(update.candidate, mode=0o640),
+    ]
+    assert journal.result.state == plan.result_state
     assert [path for action, path in trace.calls if action == "rename"] == [str(root)]
     for name in (
         "operations.json",
@@ -171,8 +165,8 @@ def test_noop_file_decisions_are_only_persisted_in_result_state(tmp_path, projec
     )
     with project_lock(tmp_path):
         transaction = prepare_transaction(tmp_path, plan, previous)
-        loaded = load_prepared_transaction(transaction.journal_root, tmp_path)
-        assert loaded.plan.operations == ()
+        journal = load_prepared_journal(transaction.journal_root, tmp_path)
+        assert journal.operations == ()
         commit_transaction(transaction)
     assert modified.read_bytes() == b"local-only"
     assert adopted.read_bytes() == b"adopted" and adopted.stat().st_ino == inode

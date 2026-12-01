@@ -3,7 +3,9 @@ import stat
 from pathlib import Path
 
 from scaf_cli.errors import ScafValidationError
+from scaf_cli.journal import Journal, journal_name, read_journal
 from scaf_cli.managed_paths import inspect_managed_path, normalized_file_mode
+from scaf_cli.project_lock import require_project_lock
 from scaf_cli.reconciliation import (
     DeleteOperation,
     FileSnapshot,
@@ -36,6 +38,19 @@ def load_project_state(project_root: Path) -> ProjectState:
             ) from error
 
     return deserialize_project_state(read)
+
+
+def load_prepared_journal(journal_root: Path, project_root: Path) -> Journal:
+    """Read the prepared fixture's operations and state under the project lock."""
+    project = require_project_lock(project_root)
+    identifier, marker = journal_name(journal_root.name)
+    assert marker == "prepared"
+    assert journal_root.parent == project.metadata.path / "transactions"
+    with (
+        project.metadata.child("transactions") as transactions,
+        transactions.child(journal_root.name) as directory,
+    ):
+        return read_journal(directory, identifier)
 
 
 def managed(path, content, mode):

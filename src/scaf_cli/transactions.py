@@ -26,13 +26,7 @@ from .reconciliation import (
     matches_managed,
 )
 from .state_files import ProjectState
-from .transaction_fs import (
-    Directory,
-    Progress,
-    describe,
-    open_project_root,
-    require_kind,
-)
+from .transaction_fs import Directory, Progress, describe, require_kind
 from .transaction_operations import (
     apply_operation,
     check_restore_operation,
@@ -47,7 +41,6 @@ class PreparedTransaction:
     identifier: str
     project_root: Path
     journal_root: Path
-    plan: ReconciliationPlan
 
 
 def _replacement_mode(live: int, candidate: int) -> int:
@@ -156,7 +149,6 @@ def prepare_transaction(
             for entry in plan.result_state.files
         ),
     )
-    plan = replace(plan, result_state=result)
     journal = Journal(
         identifier, operations, previous, candidate_state(result, previous)
     )
@@ -196,7 +188,7 @@ def prepare_transaction(
                     _failed_transaction(
                         error, project, transactions, directory, journal, Progress()
                     )
-    return PreparedTransaction(identifier, project.root.path, location / prepared, plan)
+    return PreparedTransaction(identifier, project.root.path, location / prepared)
 
 
 def _prepared_location(journal_root: Path, project_root: Path) -> tuple[Path, str]:
@@ -210,37 +202,6 @@ def _prepared_location(journal_root: Path, project_root: Path) -> tuple[Path, st
             f"Expected a prepared journal in the project, found {str(location)!r}."
         )
     return location, identifier
-
-
-def load_prepared_transaction(
-    journal_root: Path, project_root: Path
-) -> PreparedTransaction:
-    """Load filesystem mutations and result state without needing an in-memory plan."""
-    location, identifier = _prepared_location(journal_root, project_root)
-    with (
-        describe("load transaction", location),
-        open_project_root(project_root) as root,
-    ):
-        with root.parent(".scaf/transactions/" + location.name) as (transactions, name):
-            if transactions is None:
-                raise ScafTransactionError(f"Missing journal {str(location)!r}.")
-            with transactions.child(name) as directory:
-                journal = read_journal(directory, identifier)
-    operations = tuple(
-        (
-            WriteOperation(op.path, op.candidate)
-            if op.kind == "write"
-            else DeleteOperation(op.path)
-        )
-        for op in journal.operations
-        if op.kind != "mkdir"
-    )
-    return PreparedTransaction(
-        identifier,
-        project_root.absolute(),
-        location,
-        ReconciliationPlan(operations, journal.result.state),
-    )
 
 
 @contextmanager
@@ -297,11 +258,6 @@ def commit_transaction(transaction: PreparedTransaction) -> None:
         progress.close()
         transactions.sync()
         transactions.remove_tree(terminal)
-
-
-def rollback_transaction(transaction: PreparedTransaction) -> None:
-    with _open_prepared(transaction) as (project, transactions, directory, journal):
-        _rollback(project, transactions, directory, journal, None)
 
 
 def rollback_prepared(

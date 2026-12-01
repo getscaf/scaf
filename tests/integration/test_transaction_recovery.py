@@ -12,6 +12,7 @@ from support.failing_file_ops import FailingFileOps
 from support.git_repositories import commit_files
 from support.transaction_projects import (
     fixture_project,
+    load_prepared_journal,
     load_project_state,
     put,
     snapshot,
@@ -24,11 +25,7 @@ from scaf_cli.git_client import GitClient
 from scaf_cli.project_lock import project_lock, require_project_lock
 from scaf_cli.recovery import recover_transactions
 from scaf_cli.state_files import serialize_project_state
-from scaf_cli.transactions import (
-    load_prepared_transaction,
-    prepare_transaction,
-    rollback_transaction,
-)
+from scaf_cli.transactions import prepare_transaction
 
 pytestmark = pytest.mark.filterwarnings(
     "ignore:GitWildMatchPattern .* is deprecated:DeprecationWarning:pathspec"
@@ -68,7 +65,6 @@ def test_reverse_rollback_retains_nonempty_and_preexisting_directories(tmp_path)
         put(
             tmp_path, f".{transaction.identifier}.4.scaf-tmp", b"partial restore", 0o600
         )
-        rollback_transaction(transaction)
         recover_transactions(tmp_path)
         recover_transactions(tmp_path)
     assert not (tmp_path / ".github/workflows").exists()
@@ -215,7 +211,7 @@ def test_status_recovers_interrupted_commit_only_if_mode_matches(tmp_path, tight
 from pathlib import Path
 from scaf_cli import transaction_fs
 from scaf_cli.project_lock import project_lock
-from scaf_cli.transactions import commit_transaction, load_prepared_transaction
+from scaf_cli.transactions import PreparedTransaction, commit_transaction
 import os, signal, sys
 class ExitAfterDelete(transaction_fs.FileOps):
     def unlink(self, name, *, dir_fd, path):
@@ -225,7 +221,7 @@ class ExitAfterDelete(transaction_fs.FileOps):
 transaction_fs.file_ops = ExitAfterDelete()
 root, journal = map(Path, sys.argv[1:])
 with project_lock(root):
-    commit_transaction(load_prepared_transaction(journal, root))
+    commit_transaction(PreparedTransaction(journal.stem, root, journal))
 """,
             str(tmp_path),
             str(transaction.journal_root),
@@ -416,9 +412,9 @@ def test_update_transaction_prepares_before_writes_and_honors_commit_marker(
         require_project_lock(project)
         assert snapshot(project) == before
         (journal,) = journal_root.glob("*.prepared")
-        on_disk = load_prepared_transaction(journal, project)
-        assert on_disk.plan.result_state.lock["parent"]["commit"] == new
-        assert on_disk.plan.result_state.manifest["parent"]["requested_ref"] == "main"
+        result = load_prepared_journal(journal, project).result.state
+        assert result.lock["parent"]["commit"] == new
+        assert result.manifest["parent"]["requested_ref"] == "main"
         assert (journal / "backups/0").read_bytes() == b"old"
         assert (journal / "candidates/0").read_bytes() == b"new"
         prepared.append(journal)
