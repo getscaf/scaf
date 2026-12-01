@@ -8,7 +8,7 @@ from copier import Worker, vcs
 from copier.template import load_template_config
 from jinja2 import Template
 from support.copier_templates import create_copier_template
-from support.git_repositories import commit_files, create_tag, git
+from support.git_repositories import commit_files, create_tag, git, init_repository
 
 from scaf_cli import copier_compat
 from scaf_cli.cli import main
@@ -61,7 +61,7 @@ def resolution_scratch(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize("unknown_key", [False, True])
-def test_online_loads_trusted_questions_at_selected_commits_without_rendering(
+def test_online_loads_trusted_questions_at_selected_child_ref_without_rendering(
     tmp_path, isolate_git_config, monkeypatch, capsys, resolution_scratch, unknown_key
 ):
     extension_marker = tmp_path / "extension-imported"
@@ -110,9 +110,7 @@ def test_online_loads_trusted_questions_at_selected_commits_without_rendering(
         {"required": {"type": "str"}},
         git=True,
     )
-    selected_commit = git(parent, "rev-parse", "HEAD")
-    create_tag(parent, "v2.0.0", selected_commit)
-    commit_files(parent, {"scaf.yaml": "invalid HEAD manifest\n"}, "Change manifest")
+    head = git(parent, "rev-parse", "HEAD")
     monkeypatch.chdir(tmp_path)
 
     code = main(["validate", "parent"])
@@ -127,7 +125,7 @@ def test_online_loads_trusted_questions_at_selected_commits_without_rendering(
         assert code == 0
         assert output.err == ""
         assert output.out.splitlines()[0] == (
-            f"Scaf Validation — {parent} — ref v2.0.0 (default), commit {selected_commit}"
+            f"Scaf Validation — {parent} — working copy at {head} with no uncommitted changes"
         )
         assert output.out.index("\n  zeta\n") < output.out.index("\n  alpha\n")
         assert "answers expressions for zeta" in output.out
@@ -149,7 +147,7 @@ def test_offline_only_reads_local_parent(tmp_path, monkeypatch, capsys):
         },
         {"_jinja_extensions": ["nonexistent.FixtureExtension"]},
     )
-    monkeypatch.setattr(GitClient, "_run", forbidden)  # Includes clone and fetch.
+    monkeypatch.setattr(GitClient, "clone", forbidden)
     monkeypatch.setattr(vcs, "clone", forbidden)
     monkeypatch.setattr(jinja2.environment, "import_string", forbidden)
     monkeypatch.chdir(tmp_path)
@@ -157,7 +155,9 @@ def test_offline_only_reads_local_parent(tmp_path, monkeypatch, capsys):
     assert main(["validate", "parent", "--offline"]) == 0
     output = capsys.readouterr()
     assert output.err == ""
-    assert output.out.splitlines()[0] == f"Scaf Validation — {tmp_path / 'parent'}"
+    assert output.out.splitlines()[0] == (
+        f"Scaf Validation — {tmp_path / 'parent'} — working copy, not a Git repository"
+    )
     children, deferred = output.out.split("Deferred checks:\n")
     assert children.index("\n  zeta\n") < children.index("\n  alpha\n")
     checks = deferred.splitlines()
@@ -165,7 +165,7 @@ def test_offline_only_reads_local_parent(tmp_path, monkeypatch, capsys):
     assert "  child source and answer keys for alpha" in checks
     assert "  child source and answer keys for zeta" in checks
     assert "  answers expressions for zeta" in checks
-    assert "  parent clean-tree and commit selection" in checks
+    assert "  parent clean-tree and commit selection" not in checks
 
 
 @pytest.mark.parametrize("offline", [False, True])
@@ -217,8 +217,20 @@ def test_both_modes_require_parent_subdirectory(
     )
 
 
-@pytest.mark.parametrize("locator", ["gh:example/parent", "missing"])
+@pytest.mark.parametrize(
+    "locator",
+    [
+        "gh:example/parent",
+        "gl:example/parent",
+        "file:///parent",
+        "git+./parent",
+        "git+https://example.com/parent",
+        "git@example.com:parent",
+        "missing",
+    ],
+)
 def test_offline_requires_local_parent(tmp_path, monkeypatch, capsys, locator):
+    make_parent(tmp_path / "parent", {})
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(GitClient, "_run", forbidden)
     assert main(["validate", locator, "--offline"]) == 2
@@ -235,25 +247,126 @@ def test_validate_requires_manifest(tmp_path, isolate_git_config, capsys, offlin
     assert error.startswith("ScafValidationError: ") and "scaf.yaml" in error
 
 
-def test_online_rejects_dirty_parent_but_offline_checks_worktree(
-    tmp_path, isolate_git_config, capsys
+@pytest.mark.parametrize("change", ["unstaged", "staged", "committed"])
+def test_online_rejects_duplicate_in_local_parent_after_tag(
+    tmp_path, isolate_git_config, monkeypatch, capsys, change
 ):
     parent = make_parent(tmp_path / "parent", {}, git=True)
-    (parent / "untracked").touch()
-    assert main(["validate", str(parent)]) == 2
-    assert capsys.readouterr().err.startswith("ScafResolveError: ")
-    assert main(["validate", str(parent), "--offline"]) == 0
-    assert "parent clean-tree and commit selection" in capsys.readouterr().out
+    create_tag(parent, "v1.0.0", "HEAD")
+    manifest = yaml.safe_dump(
+        {"dependencies": [{"name": "child", "repo": "../child"}] * 2}
+    )
+    if change == "committed":
+        commit_files(parent, {"scaf.yaml": manifest}, "Add duplicate dependency")
+    else:
+        (parent / "scaf.yaml").write_text(manifest)
+        if change == "staged":
+            git(parent, "add", "scaf.yaml")
+    monkeypatch.chdir(tmp_path)
+
+    assert main(["validate", "./parent"]) == 2
+    assert "Duplicate dependency name 'child'" in capsys.readouterr().err
 
 
-def test_online_reports_missing_extension_without_traceback(
-    tmp_path, isolate_git_config, capsys, resolution_scratch
+@pytest.mark.parametrize("offline", [False, True])
+def test_validate_checks_dirty_working_copy_and_resolves_child_from_git_root(
+    tmp_path, isolate_git_config, capsys, resolution_scratch, offline
 ):
+    repo = init_repository(tmp_path / "parent")
+    head = commit_files(repo, {"README.md": "Parent repository\n"}, "Initial commit")
+    create_copier_template(tmp_path / "child", {"declared": {"type": "str"}})
+    parent = make_parent(
+        repo / "working-template",
+        {
+            "dependencies": [
+                {"name": "child", "repo": "../child", "answers": {"declared": "value"}}
+            ]
+        },
+    )
+
+    assert main(["validate", str(parent), *(["--offline"] if offline else [])]) == 0
+    output = capsys.readouterr()
+    assert output.err == ""
+    assert output.out.splitlines()[0] == (
+        f"Scaf Validation — {parent} — working copy at {head} with uncommitted changes"
+    )
+    assert "\n  child\n" in output.out
+    assert ("child source and answer keys" in output.out) == offline
+
+
+@pytest.mark.parametrize(
+    ("offline", "child_locator"),
+    [(False, "absolute"), (False, "relative"), (False, "file"), (True, "absolute")],
+)
+def test_non_git_local_parent_validates(
+    tmp_path, isolate_git_config, capsys, offline, child_locator
+):
+    child = create_copier_template(tmp_path / "child", {"declared": {"type": "str"}})
+    repo = {"absolute": str(child), "relative": "../child", "file": child.as_uri()}[
+        child_locator
+    ]
     parent = make_parent(
         tmp_path / "parent",
-        {},
-        {"_jinja_extensions": ["nonexistent.FixtureExtension"]},
-        git=True,
+        {
+            "dependencies": [
+                {"name": "child", "repo": repo, "answers": {"declared": "value"}}
+            ]
+        },
+    )
+
+    assert main(["validate", str(parent), *(["--offline"] if offline else [])]) == 0
+    output = capsys.readouterr()
+    assert output.err == ""
+    assert output.out.splitlines()[0] == (
+        f"Scaf Validation — {parent} — working copy, not a Git repository"
+    )
+    assert ("child source and answer keys for child" in output.out) == offline
+
+
+@pytest.mark.parametrize("form", ["file", "git+file", "git+path"])
+def test_remote_uses_highest_release_tag_and_reports_ref_and_commit(
+    tmp_path, isolate_git_config, capsys, form
+):
+    parent = make_parent(tmp_path / "parent", {"unknown": True}, git=True)
+    create_tag(parent, "v2.0.0", "HEAD")
+    release = commit_files(parent, {"scaf.yaml": "{}\n"}, "Fix manifest")
+    create_tag(parent, "v10.0.0", release)
+    commit_files(parent, {"scaf.yaml": "invalid HEAD manifest\n"}, "Change manifest")
+    create_tag(parent, "v11.0.0rc1", "HEAD")
+    (parent / "untracked").touch()
+    locator = {
+        "file": parent.as_uri(),
+        "git+file": f"git+{parent.as_uri()}",
+        "git+path": f"git+{parent}",
+    }[form]
+
+    assert main(["validate", locator]) == 0
+    output = capsys.readouterr()
+    assert output.err == ""
+    assert output.out.splitlines()[0] == (
+        f"Scaf Validation — {locator} — ref v10.0.0 (default), commit {release}"
+    )
+
+
+def test_local_parent_needs_no_existing_head(tmp_path, isolate_git_config, capsys):
+    parent = make_parent(tmp_path / "parent", {})
+    git(parent, "init")
+
+    assert main(["validate", str(parent)]) == 0
+    output = capsys.readouterr()
+    assert output.err == ""
+    assert output.out.splitlines()[0] == (
+        f"Scaf Validation — {parent} — working copy with no HEAD commit and uncommitted changes"
+    )
+
+
+def test_online_loads_working_copy_questions_and_reports_missing_extension(
+    tmp_path, isolate_git_config, capsys, resolution_scratch
+):
+    parent = make_parent(tmp_path / "parent", {}, git=True)
+    create_tag(parent, "v1.0.0", "HEAD")
+    (parent / "copier.yaml").write_text(
+        "_subdirectory: template\n_jinja_extensions: [nonexistent.FixtureExtension]\n"
     )
     assert main(["validate", str(parent)]) == 2
     assert capsys.readouterr().err.startswith(
@@ -261,8 +374,21 @@ def test_online_reports_missing_extension_without_traceback(
     )
 
 
+@pytest.mark.parametrize("offline", [False, True])
+@pytest.mark.parametrize("filename", ["scaf.yaml", "copier.yaml"])
+def test_local_parent_rejects_symlinked_config(tmp_path, capsys, filename, offline):
+    parent = make_parent(tmp_path / "parent", {})
+    config = parent / filename
+    target = config.rename(parent / "config-target.yaml")
+    config.symlink_to(target.name)
+
+    assert main(["validate", str(parent), *(["--offline"] if offline else [])]) == 2
+    assert filename in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("offline", [False, True])
 @pytest.mark.parametrize("include_kind", ["sibling", "symlink"])
-def test_offline_rejects_outside_parent_include(tmp_path, capsys, include_kind):
+def test_local_parent_rejects_outside_include(tmp_path, capsys, include_kind, offline):
     (tmp_path / "outside.yaml").write_text("_subdirectory: template\n")
     parent = make_parent(tmp_path / "parent", {})
     if include_kind == "symlink":
@@ -270,7 +396,7 @@ def test_offline_rejects_outside_parent_include(tmp_path, capsys, include_kind):
     include = "../outside.yaml" if include_kind == "sibling" else "link/*.yaml"
     (parent / "copier.yaml").write_text(f"!include {include}\n")
 
-    assert main(["validate", str(parent), "--offline"]) == 2
+    assert main(["validate", str(parent), *(["--offline"] if offline else [])]) == 2
     error = capsys.readouterr().err
     assert error.startswith("ScafValidationError: ")
     assert include in error and "copier.yaml" in error

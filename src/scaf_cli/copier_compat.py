@@ -430,6 +430,11 @@ class Copier81Compatibility:
                 ) from error
 
     @staticmethod
+    def use_working_copy(worker: Worker, root: Path) -> None:
+        # Seed Copier's cached path before it can clone or select a ref.
+        worker.template.local_abspath = root
+
+    @staticmethod
     @contextmanager
     def task_path(scripts: str) -> Iterator[None]:
         Copier81Compatibility.require_supported_version()

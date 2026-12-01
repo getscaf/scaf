@@ -74,8 +74,10 @@ scaf status
 - `preview` renders a Compose graph in temporary space to report ownership and
   conflicts without writing a project or running tasks. It exits 0 when it
   successfully produces the report, even if the report lists ownership conflicts.
-- `validate` checks the manifest and template contracts, but does not exercise
-  rendering. `--offline` checks only locally available information.
+- `validate` checks local parent directories as they are on disk, including
+  uncommitted changes, and checks Git URLs at the highest release tag or `HEAD`
+  if there is none. It does not render; `--offline` accepts only local paths
+  and skips child checks.
 - Run `update` and `status` from a composed project root. `update` renders and
   reconciles the whole graph. Without rendering, `status` shows locked sources,
   managed-file counts by owner, locally changed or missing managed paths, and

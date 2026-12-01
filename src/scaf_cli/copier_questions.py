@@ -27,18 +27,20 @@ class ParentQuestions(CollectedQuestions):
 @contextmanager
 def _question_worker(
     adapter: Copier81Compatibility,
-    source: ResolvedSource,
+    source: ResolvedSource | Path,
     supplied: Mapping[str, object],
     defaults: bool,
     quiet: bool,
 ) -> Iterator[Worker]:
+    working_copy = isinstance(source, Path)
+    root, ref = (source, None) if working_copy else (source.root, source.commit)
     # No ambient .copier-answers.yml or project files should affect questions.
     with (
         TemporaryDirectory() as scratch,
         adapter.translate_errors(),
         Worker(
-            src_path=str(source.root),
-            vcs_ref=source.commit,
+            src_path=str(root),
+            vcs_ref=ref,
             dst_path=Path(scratch),
             data=dict(supplied),
             defaults=defaults,
@@ -46,11 +48,13 @@ def _question_worker(
             unsafe=True,
         ) as worker,
     ):
+        if working_copy:
+            adapter.use_working_copy(worker, root)
         yield worker
 
 
 def validate_questions(
-    source: ResolvedSource,
+    source: ResolvedSource | Path,
     supplied: Mapping[str, object],
     *,
     child_name: str | None = None,

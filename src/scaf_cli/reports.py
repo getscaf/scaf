@@ -1,6 +1,7 @@
 from collections import Counter
 from collections.abc import Mapping
 from dataclasses import dataclass
+from pathlib import Path
 
 from .ownership import OwnershipAnalysis
 
@@ -23,15 +24,39 @@ def _format_source(source: SourceSummary) -> str:
 
 
 @dataclass(frozen=True)
+class WorkingCopySummary:
+    path: Path
+    in_git: bool
+    head: str | None = None
+    dirty: bool | None = None
+
+
+def _format_working_copy(source: WorkingCopySummary) -> str:
+    path = f"{source.path} — working copy"
+    if not source.in_git:
+        return f"{path}, not a Git repository"
+    revision = f"at {source.head}" if source.head else "with no HEAD commit"
+    if source.dirty is None:
+        return f"{path} {revision}, Git status unavailable"
+    changes = "uncommitted changes" if source.dirty else "no uncommitted changes"
+    connector = "with" if source.head else "and"
+    return f"{path} {revision} {connector} {changes}"
+
+
+@dataclass(frozen=True)
 class ValidationReport:
-    parent: str | SourceSummary  # Offline validation has only a local path.
+    parent: WorkingCopySummary | SourceSummary
     children: tuple[str, ...]
     deferred_checks: tuple[str, ...]
 
 
 def format_validation(report: ValidationReport) -> str:
     parent = report.parent
-    label = _format_source(parent) if isinstance(parent, SourceSummary) else parent
+    label = (
+        _format_source(parent)
+        if isinstance(parent, SourceSummary)
+        else _format_working_copy(parent)
+    )
     lines = [f"Scaf Validation — {label}", "", "Children:"]
     lines.extend(f"  {name}" for name in report.children or ("(none)",))
     if report.deferred_checks:

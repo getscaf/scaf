@@ -39,12 +39,15 @@ class GitClient:
     def __init__(self, scratch_root: Path | None = None):
         self._scratch_root = scratch_root
 
-    def is_repository(self, path: Path) -> bool:
+    def worktree_root(self, path: Path) -> Path | None:
         try:
-            root = self._run(path, "rev-parse", "--show-toplevel")
+            return Path(self._run(path, "rev-parse", "--show-toplevel"))
         except ScafResolveError:
-            return False
-        return Path(root) == path.resolve()
+            return None
+
+    def is_repository(self, path: Path) -> bool:
+        root = self.worktree_root(path)
+        return root is not None and root == path.resolve()
 
     def is_bare_repository(self, path: Path) -> bool:
         try:
@@ -106,8 +109,19 @@ class GitClient:
             == "true"
         )
 
+    def has_worktree_changes(self, path: Path) -> bool:
+        return bool(
+            self._run(
+                path,
+                "-c",
+                "core.fsmonitor=false",
+                *_STATUS_ARGS,
+                "--untracked-files=all",
+            )
+        )
+
     def is_clean(self, path: Path) -> bool:
-        if self._run(path, *_STATUS_ARGS, "--untracked-files=all"):
+        if self.has_worktree_changes(path):
             return False
 
         return not self._hidden_paths_dirty(path, self._index_entries(path))

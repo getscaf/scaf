@@ -44,10 +44,15 @@ def build_parser() -> argparse.ArgumentParser:
     preview.add_argument("--answers-file", type=Path)
     preview.add_argument("--defaults", action="store_true")
 
-    validate = commands.add_parser("validate")
+    validate = commands.add_parser(
+        "validate",
+        description="Check a local parent as it is on disk, or a Git URL at its default ref.",
+    )
     validate.add_argument("parent_repo_or_path")
     validate.add_argument(
-        "--offline", action="store_true", help="Check local files only"
+        "--offline",
+        action="store_true",
+        help="Check only a local parent; skip children",
     )
 
     update = commands.add_parser(

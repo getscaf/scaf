@@ -1,31 +1,44 @@
+from collections.abc import Iterator
+from contextlib import contextmanager, suppress
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from .candidate import require_parent_config, resolve_child, resolve_compose_parent
+from .copier_compat import Copier81Compatibility
 from .copier_questions import validate_questions
-from .errors import ScafValidationError
+from .errors import ScafResolveError, ScafValidationError
+from .git_client import GitClient
 from .managed_paths import inspect_managed_path
 from .manifest import ComposeManifest, load_manifest
-from .reports import SourceSummary, ValidationReport
-from .sources import ResolutionWorkspace, is_remote, normalize_copier_git_locator
+from .reports import SourceSummary, ValidationReport, WorkingCopySummary
+from .sources import (
+    ResolutionWorkspace,
+    ResolvedSource,
+    is_remote,
+    normalize_copier_git_locator,
+)
 from .version import __version__
 
 
-def _offline_parent(locator: str, invocation_dir: Path) -> Path:
-    local = normalize_copier_git_locator(locator)
-    message = f"--offline needs a local parent path, not {locator!r}."
-    if is_remote(local):
-        raise ScafValidationError(message)
-    try:
-        root = (invocation_dir / Path(local).expanduser()).resolve(strict=True)
-        if not root.is_dir():
-            raise ScafValidationError(message)
-    except (OSError, RuntimeError, ValueError) as error:
-        raise ScafValidationError(message) from error
-    return root
+def _local_path(locator: str, invocation_dir: Path) -> Path:
+    return (invocation_dir / Path(locator).expanduser()).resolve(strict=True)
 
 
-def _report(parent: str | SourceSummary, manifest: ComposeManifest) -> ValidationReport:
+@contextmanager
+def _validation_workspace() -> Iterator[ResolutionWorkspace]:
+    with (
+        TemporaryDirectory(prefix="scaf-validate-") as scratch,
+        ResolutionWorkspace(Path(scratch)) as workspace,
+    ):
+        yield workspace
+
+
+def _report(
+    parent: WorkingCopySummary | SourceSummary,
+    manifest: ComposeManifest,
+    *,
+    offline: bool = False,
+) -> ValidationReport:
     children = tuple(spec.name for spec in manifest.dependencies)
     deferred = ["rendering and conflict detection (use scaf preview)"]
     deferred.extend(
@@ -33,38 +46,96 @@ def _report(parent: str | SourceSummary, manifest: ComposeManifest) -> Validatio
         for spec in manifest.dependencies
         if spec.answers
     )
-    if isinstance(parent, str):
-        deferred.append("parent clean-tree and commit selection")
+    if offline:
         deferred.extend(f"child source and answer keys for {name}" for name in children)
     return ValidationReport(parent, children, tuple(sorted(deferred)))
+
+
+def _validate_children(
+    workspace: ResolutionWorkspace,
+    parent: Path | ResolvedSource,
+    manifest: ComposeManifest,
+) -> None:
+    for spec in manifest.dependencies:
+        source = resolve_child(workspace, parent, spec)
+        validate_questions(source, spec.answers, child_name=spec.name)
+
+
+def _working_copy_summary(
+    git: GitClient, root: Path, worktree: Path | None
+) -> WorkingCopySummary:
+    if worktree is None:
+        return WorkingCopySummary(root, in_git=False)
+    # Git metadata describes the report; it is not a validation prerequisite.
+    # In particular, a newly initialized repository may not have a HEAD yet.
+    head = dirty = None
+    with suppress(ScafResolveError):
+        head = git.head(worktree)
+    with suppress(ScafResolveError):
+        dirty = git.has_worktree_changes(worktree)
+    return WorkingCopySummary(root, in_git=True, head=head, dirty=dirty)
+
+
+def _validate_local_parent(
+    locator: str, offline: bool, invocation_dir: Path
+) -> ValidationReport:
+    message = (
+        f"--offline needs a local parent path, not {locator!r}."
+        if offline
+        else f"Validation needs a local parent directory, not {locator!r}."
+    )
+    try:
+        root = _local_path(locator, invocation_dir)
+        if not root.is_dir():
+            raise ScafValidationError(message)
+    except (OSError, RuntimeError, ValueError) as error:
+        raise ScafValidationError(message) from error
+    if inspect_managed_path(root, "scaf.yaml").kind != "regular":
+        raise ScafValidationError(
+            "A local Compose parent must have a regular scaf.yaml."
+        )
+    manifest = load_manifest(root, __version__)
+    require_parent_config(root)
+    git = GitClient()
+    worktree = git.worktree_root(root)
+    if not offline:
+        with _validation_workspace() as workspace:
+            workspace.enter_context(
+                Copier81Compatibility.clone_directories(workspace.root)
+            )
+            validate_questions(root, {})
+            _validate_children(workspace, worktree or root, manifest)
+    return _report(
+        _working_copy_summary(git, root, worktree), manifest, offline=offline
+    )
 
 
 def validate_parent(
     locator: str, offline: bool, invocation_dir: Path
 ) -> ValidationReport:
+    normalized = normalize_copier_git_locator(locator)
+    if not is_remote(normalized) and not locator.startswith("git+"):
+        return _validate_local_parent(locator, offline, invocation_dir)
     if offline:
-        root = _offline_parent(locator, invocation_dir)
-        if inspect_managed_path(root, "scaf.yaml").kind != "regular":
-            raise ScafValidationError(
-                "--offline needs a local parent with a regular scaf.yaml."
-            )
-        manifest = load_manifest(root, __version__)
-        require_parent_config(root)
-        return _report(str(root), manifest)
+        raise ScafValidationError(
+            f"--offline needs a local parent path, not {locator!r}."
+        )
 
-    with (
-        TemporaryDirectory(prefix="scaf-validate-") as scratch,
-        ResolutionWorkspace(Path(scratch)) as workspace,
-    ):
-        parent = resolve_compose_parent(workspace, locator, None, invocation_dir)
+    repo = locator
+    if not is_remote(normalized):
+        # A git+ prefix explicitly opts into Git transport even for a path.
+        try:
+            repo = _local_path(normalized, invocation_dir).as_uri()
+        except (OSError, RuntimeError, ValueError) as error:
+            raise ScafResolveError(f"Cannot resolve {locator!r}: {error}") from error
+    with _validation_workspace() as workspace:
+        parent = resolve_compose_parent(workspace, repo, None, invocation_dir)
         manifest = load_manifest(parent.root, __version__)
         validate_questions(parent, {})
-        for spec in manifest.dependencies:
-            source = resolve_child(workspace, parent, spec)
-            validate_questions(source, spec.answers, child_name=spec.name)
+        _validate_children(workspace, parent, manifest)
         return _report(
             SourceSummary(
-                parent.locator, parent.requested_ref, parent.selected_ref, parent.commit
+                locator, parent.requested_ref, parent.selected_ref, parent.commit
             ),
             manifest,
         )

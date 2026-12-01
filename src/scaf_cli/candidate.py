@@ -267,13 +267,16 @@ def resolve_dispatch(
 
 def resolve_child(
     workspace: ResolutionWorkspace,
-    parent: ResolvedSource,
+    parent: ResolvedSource | Path,
     spec: DependencySpec,
     *,
     locked: LockedSource | None = None,
 ) -> ResolvedSource:
+    """A Path parent supplies the local base directory for child locators."""
     child_locator = normalize_copier_git_locator(spec.repo)
-    parent_is_remote = is_remote(parent.resolved_locator)
+    parent_is_remote = isinstance(parent, ResolvedSource) and is_remote(
+        parent.resolved_locator
+    )
     if (
         parent_is_remote
         and not is_remote(child_locator)
@@ -283,7 +286,9 @@ def resolve_child(
             f"Child {spec.name!r} has a relative repo {spec.repo!r}; "
             "use a Git URL or an absolute path with a remote Compose parent."
         )
-    base = parent.root if parent_is_remote else Path(parent.resolved_locator)
+    base = parent
+    if isinstance(parent, ResolvedSource):
+        base = parent.root if parent_is_remote else Path(parent.resolved_locator)
     source = workspace.resolve(spec.repo, spec.ref, base, locked=locked)
     if _has_manifest(source.root):
         raise ScafValidationError(
