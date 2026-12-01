@@ -367,8 +367,10 @@ def test_templated_output_path_cannot_escape_render_root(copier_template):
     child = copier_template(
         {"label": "default"}, {"{{ label }}.jinja": "not outside scratch"}
     )
-    with pytest.raises(ScafValidationError, match="child.*escape"):
+    with pytest.raises(ScafValidationError, match="child.*relative path") as error:
         render(child, {"label": "../escape"})
+    assert "{{ label }}.jinja" in str(error.value)
+    assert "../escape" not in str(error.value)
 
 
 def test_task_free_worker_preserves_extra_context_data(copier_template, tmp_path):
@@ -420,8 +422,11 @@ def test_converging_paths_do_not_prompt(
     with ResolutionWorkspace(tmp_path / "checkout") as workspace:
         child = workspace.resolve(str(repo), None, tmp_path)
         if second == "different":
-            with pytest.raises(ScafValidationError, match="child.*filename"):
+            with pytest.raises(ScafValidationError, match="child.*same path") as error:
                 render(child, {"name": "filename"})
+            assert first_name in str(error.value)
+            assert "{{ name | lower }}.jinja" in str(error.value)
+            assert "filename" not in str(error.value)
         else:
             files = render(child, {"name": "filename"}).files
             assert list(files) == ["filename"]

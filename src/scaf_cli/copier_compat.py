@@ -260,12 +260,22 @@ def _configure_parent_environment(environment: Environment, scaf: object) -> Non
     environment.getattr = parent_getattr
 
 
+def _normalize_rendered_path(output: Path, source: Path) -> str:
+    try:
+        return normalize_relative_path(output.as_posix(), "rendered path")
+    except ScafValidationError:
+        raise ScafValidationError(
+            f"Invalid rendered path for {source.as_posix()!r}: "
+            "expected a relative path without '..', backslashes, or NUL bytes."
+        ) from None
+
+
 def _parent_render_paths(worker: Worker, copy_root: Path) -> dict[Path, Path]:
     """Map eligible paths before content rendering, without Copier's sibling precedence."""
     suffix = worker.template.templates_suffix
     answers_path = worker.answers_relpath
     paths = {Path("."): Path(".")}
-    file_types: dict[Path, bool] = {}
+    file_sources: dict[Path, tuple[bool, Path]] = {}
 
     def visit(directory: Path, dst: Path) -> None:
         for entry in directory.iterdir():
@@ -280,18 +290,23 @@ def _parent_render_paths(worker: Worker, copy_root: Path) -> dict[Path, Path]:
                 continue
             if rendered == str(answers_path):
                 rendered = answers_path.name
-            output = Path(
-                normalize_relative_path((dst / rendered).as_posix(), "rendered path")
-            )
+            source = entry.relative_to(copy_root)
+            authored = Path("template") / source
+            output = Path(_normalize_rendered_path(dst / rendered, authored))
             if worker.match_exclude(output):
                 continue
-            paths[entry.relative_to(copy_root)] = output
+            paths[source] = output
             if is_dir:
                 visit(entry, output)
-            elif suffix and file_types.setdefault(output, templated) != templated:
-                raise ScafValidationError(
-                    f"Static and templated parent files both render to '{output}'."
+            elif suffix:
+                earlier_type, earlier = file_sources.setdefault(
+                    output, (templated, authored)
                 )
+                if earlier_type != templated:
+                    raise ScafValidationError(
+                        f"Static and templated parent files {earlier.as_posix()!r} "
+                        f"and {authored.as_posix()!r} render to the same path."
+                    )
 
     visit(copy_root, Path("."))
     return paths
@@ -702,7 +717,13 @@ class Copier81Compatibility:
             return
         copy_root = worker.template_copy_root
         if not parent:  # The parent copy root is fixed and already validated.
-            _validate_copy_root(worker.template.local_abspath, copy_root)
+            try:
+                _validate_copy_root(worker.template.local_abspath, copy_root)
+            except ScafValidationError:
+                raise ScafValidationError(
+                    f"Invalid template subdirectory {worker.template.subdirectory!r}: "
+                    "expected a directory within the template checkout without symlink ancestors."
+                ) from None
         parent_paths = _parent_render_paths(worker, copy_root) if parent else None
 
         # Copier checks existing bytes before writing, so validate the destination
@@ -713,8 +734,12 @@ class Copier81Compatibility:
         render_path = worker._render_path
         render_file = worker._render_file
         rendered_prefixes: dict[str, tuple[str, Path]] = {}
+        output_sources: dict[Path, Path] = {}
+        active_source = Path(".")
 
         def checked_render_path(source: Path) -> Path | None:
+            nonlocal active_source
+            active_source = Path("template") / source if parent else source
             output = (
                 parent_paths.get(source)
                 if parent_paths is not None
@@ -722,12 +747,13 @@ class Copier81Compatibility:
             )
             if output is None or output == Path(".") or worker.match_exclude(output):
                 return output
-            normalized = normalize_relative_path(output.as_posix(), "rendered path")
+            normalized = _normalize_rendered_path(output, active_source)
+            output_sources.setdefault(output, active_source)
             prefix = ""
             for part in normalized.split("/"):
                 prefix = f"{prefix}/{part}" if prefix else part
                 earlier, earlier_source = rendered_prefixes.setdefault(
-                    prefix.casefold(), (prefix, source)
+                    prefix.casefold(), (prefix, active_source)
                 )
                 if prefix != earlier and next(
                     case_alias_groups((earlier, prefix)), None
@@ -735,31 +761,43 @@ class Copier81Compatibility:
                     # Report authored names, not answers interpolated into output paths.
                     raise ScafConflictError(
                         "Rendered paths collide ignoring case: sources "
-                        f"{earlier_source.as_posix()!r} and {source.as_posix()!r}."
+                        f"{earlier_source.as_posix()!r} and {active_source.as_posix()!r}."
                     )
             return output
 
         def checked_render_allowed(path: Path, **kwargs: object) -> bool:
+            label = f"Invalid rendered path for {active_source.as_posix()!r}"
+            if kwargs.get("is_symlink", False):
+                if worker.match_exclude(path):
+                    return False
+                raise ScafValidationError(f"{label}: symlink output is not supported.")
             is_dir = kwargs.get("is_dir", False)
-            if is_dir and path == Path("."):
-                facts = inspect_managed_path(destination.parent, destination.name)
-            else:
-                facts = inspect_managed_path(destination, path.as_posix())
+            try:
+                if is_dir and path == Path("."):
+                    facts = inspect_managed_path(destination.parent, destination.name)
+                else:
+                    facts = inspect_managed_path(destination, path.as_posix())
+            except ScafValidationError:
+                raise ScafValidationError(
+                    f"{label}: unsafe destination path."
+                ) from None
             expected = "directory" if is_dir else "regular"
             if facts.kind not in {"missing", expected}:
                 raise ScafValidationError(
-                    f"Invalid rendered path '{path}': {facts.kind}."
+                    f"{label}: expected {expected}, found {facts.kind}."
                 )
-            if (
-                facts.kind == "regular"
-                and not kwargs.get("is_symlink", False)
-                and facts.path.read_bytes() == kwargs.get("expected_contents", b"")
+            if facts.kind == "regular" and facts.path.read_bytes() == kwargs.get(
+                "expected_contents", b""
             ):
                 return False
             return render_allowed(path, **kwargs)
 
         def reject_conflict(path: Path) -> bool:
-            raise ScafValidationError(f"Multiple source entries render to '{path}'.")
+            earlier = output_sources[path]
+            raise ScafValidationError(
+                f"Multiple source entries {earlier.as_posix()!r} and "
+                f"{active_source.as_posix()!r} render to the same path."
+            )
 
         def render_parent_file(source: Path) -> None:
             try:

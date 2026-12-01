@@ -121,6 +121,29 @@ def test_child_lookup_failure_never_discloses_answer(tmp_path, boundary):
         )
 
 
+@pytest.mark.usefixtures("isolate_git_config")
+@pytest.mark.parametrize("role", ["parent", "child"])
+def test_invalid_rendered_path_names_authored_path_not_answer(tmp_path, role):
+    path = "{{ private }}.jinja"
+    secret = {"private": {"type": "str", "secret": True, "default": f"../{SENTINEL}"}}
+    config = {"_subdirectory": "template"}
+    if role == "parent":
+        path = f"template/{path}"
+        config.update(secret)
+        files = {"scaf.yaml": "{}\n", path: "output"}
+    else:
+        child = create_copier_template(tmp_path / "child", secret, {path: "output"})
+        files = {
+            "scaf.yaml": yaml.safe_dump(
+                {"dependencies": [{"name": "child", "repo": str(child)}]}
+            )
+        }
+    parent = create_copier_template(tmp_path / "parent", config, files)
+    result = scaf(tmp_path, "create", parent, "project", "--defaults")
+    assert_safe_failure(result, "ScafValidationError", path, "relative path")
+    assert not (tmp_path / "project").exists()
+
+
 @pytest.mark.parametrize("legacy", [False, True], ids=["create", "legacy-create"])
 def test_single_template_cast_failure_never_discloses_supplied_answer(tmp_path, legacy):
     parent = tmp_path / "single"
