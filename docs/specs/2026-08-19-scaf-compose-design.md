@@ -836,7 +836,7 @@ Scaf validates:
 8. `prefer.source` references a known child.
 9. `answers` keys reference real child questions where resolvable.
 10. Jinja in `answers` references only allowed variables.
-11. The parent and every child source resolve to stable Git commits; local working trees are clean.
+11. The parent and every child source resolve to stable Git commits; local working trees are clean. `scaf validate` of a local parent path is the exception: it checks the parent as it is on disk (§14.3).
 12. Every explicit parent and child selector has an unambiguous branch, tag, or commit classification.
 13. The `create` destination does not already exist.
 14. The parent `copier.yaml` sets `_subdirectory: template`.
@@ -992,7 +992,14 @@ All final paths have exactly one owner.
 
 Performs schema and static manifest validation.
 
-With network access, it may resolve child templates to validate child answer keys. With `--offline`, it validates only locally available information.
+What it checks depends on the form of `<parent-repo-or-path>`:
+
+- **Local path:** Scaf validates the parent exactly as it is on disk, including uncommitted, staged, and untracked changes. It does not select a tag or branch, and the parent does not have to be a clean Git working tree or a Git repository. This is the template author's check before committing. A relative child repository path resolves against the parent's Git top-level directory, or against the given directory when the parent is not in a Git repository.
+- **Remote Git URL:** Scaf resolves the parent the way `scaf create` does with no `--vcs-ref`: the highest non-prerelease PEP 440-valid tag, or `HEAD` when there is none. This is the check of what users get.
+
+The report states what was checked: the local path and, when the parent is in a Git repository, its `HEAD` commit and whether the tree has uncommitted changes; or, for a remote URL, the selected ref and commit.
+
+Without `--offline`, Scaf also resolves every child source the way `create` does and validates child answer keys. `--offline` skips child resolution, validates only the local parent, and is an error for a remote URL.
 
 `scaf validate` does not guarantee render-time success. Use `scaf preview` to exercise rendering and conflict detection.
 
