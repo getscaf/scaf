@@ -83,7 +83,7 @@ def test_prepare_journals_verified_bytes_modes_and_order(
                 "kind": "write",
                 "path": "existing/update",
                 "candidate": "candidates/3",
-                "candidate_mode": 420,
+                "candidate_mode": 416,
                 "existed": True,
                 "backup": "backups/3",
                 "backup_mode": 489,
@@ -113,7 +113,15 @@ def test_prepare_journals_verified_bytes_modes_and_order(
     assert (
         root / "result-state/answers/parent.yml"
     ).read_bytes() == b"value: private-new\n"
-    assert loaded.plan == plan
+    create, update, delete = plan.operations
+    assert loaded.plan == replace(
+        plan,
+        operations=(
+            create,
+            replace(update, candidate=replace(update.candidate, mode=0o640)),
+            delete,
+        ),
+    )
     assert [path for action, path in trace.calls if action == "rename"] == [str(root)]
     for name in (
         "operations.json",
@@ -141,7 +149,7 @@ def test_commit_changes_managed_files_and_state_preserving_lock(tmp_path, projec
         assert lock.stat().st_ino == inode
     assert (tmp_path / ".github/workflows/ci.yml").read_bytes() == b"new bytes"
     assert (tmp_path / "existing/update").read_bytes() == b"replacement"
-    assert stat.S_IMODE((tmp_path / "existing/update").stat().st_mode) == 0o644
+    assert stat.S_IMODE((tmp_path / "existing/update").stat().st_mode) == 0o640
     assert not (tmp_path / "old.txt").exists()
     assert load_project_state(tmp_path) == plan.result_state
     assert journals(tmp_path) == []
@@ -447,7 +455,7 @@ def test_commit_rejects_detached_previously_checked_ancestor(
         if timing == "before marker":
             # An intact real directory with identical bytes is not the one
             # whose entries we committed and fsynced.
-            put(root, "existing/update", b"replacement", 0o644)
+            put(root, "existing/update", b"replacement", 0o640)
         else:
             (root / "existing").symlink_to(sentinel.parent, target_is_directory=True)
 

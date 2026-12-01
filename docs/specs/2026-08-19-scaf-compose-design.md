@@ -743,7 +743,7 @@ If any requested ref cannot be resolved, Scaf raises `ScafResolveError` before r
 
 ### 11.3 Safe Update Rules
 
-Managed-file comparisons use exact content and only the executable bit as defined in §10.4. Writes still use the candidate's rendered mode.
+Managed-file comparisons use exact content and only the executable bit as defined in §10.4. New files use the candidate's rendered mode subject to the process umask. Replacing an existing managed file preserves its live permission bits except for executable permissions: when the candidate becomes executable, set the execute bits corresponding to the live file's read bits; when the candidate is not executable, clear all execute bits. If both the live file and the candidate are executable, preserve the live execute bits. State records the installed executable bit.
 
 For each managed file:
 

@@ -33,7 +33,7 @@ def test_reverse_rollback_retains_nonempty_and_preexisting_directories(tmp_path)
         transaction = prepare_transaction(tmp_path, plan, previous)
         put(tmp_path, ".github/workflows/ci.yml", b"new bytes", 0o644)
         put(tmp_path, ".github/notes", b"unmanaged", 0o600)
-        put(tmp_path, "existing/update", b"replacement", 0o644)
+        put(tmp_path, "existing/update", b"replacement", 0o640)
         (tmp_path / "old.txt").unlink()
         # Left after a kill between writing a same-directory temporary and rename.
         put(
@@ -115,7 +115,7 @@ def test_process_lock_blocks_other_process_until_owner_dies_then_recovers(tmp_pa
         transaction = prepare_transaction(tmp_path, plan, previous)
     inode = lock.stat().st_ino
     original = snapshot(tmp_path)
-    put(tmp_path, "existing/update", b"replacement", 0o644)
+    put(tmp_path, "existing/update", b"replacement", 0o640)
     partial = snapshot(tmp_path)
     with subprocess.Popen(
         [

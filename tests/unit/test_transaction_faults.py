@@ -156,7 +156,7 @@ def _exercise(images, root, phase, monkeypatch, *faults, committed_snapshot=None
             assert load_project_state(root) == images.plan.result_state
             assert (root / ".github/workflows/ci.yml").read_bytes() == b"new bytes"
             assert (root / "existing/update").read_bytes() == b"replacement"
-            assert (root / "existing/update").stat().st_mode & 0o777 == 0o644
+            assert (root / "existing/update").stat().st_mode & 0o777 == 0o640
             assert not (root / "old.txt").exists()
             assert not list(root.rglob("*.scaf-tmp"))
         if not (".prepared" in marks or committed):

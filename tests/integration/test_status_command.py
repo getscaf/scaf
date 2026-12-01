@@ -221,7 +221,7 @@ def test_status_recovers_prepared_update_before_reporting(
     original = snapshot(tmp_path)
     with project_lock(tmp_path):
         transaction = prepare_transaction(tmp_path, plan, previous)
-        put(tmp_path, "existing/update", b"replacement", 0o644)
+        put(tmp_path, "existing/update", b"replacement", 0o640)
         for name, content in serialize_project_state(plan.result_state).items():
             (tmp_path / ".scaf" / name).write_bytes(content)
     monkeypatch.chdir(tmp_path)

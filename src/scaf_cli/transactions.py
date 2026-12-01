@@ -3,9 +3,11 @@
 import secrets
 from collections.abc import Iterator
 from contextlib import closing, contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
+from stat import S_IXUSR
 
+from .atomic_fs import creation_mode
 from .errors import ScafTransactionError, ScafUpdateConflictError, ScafValidationError
 from .journal import (
     Journal,
@@ -15,6 +17,7 @@ from .journal import (
     read_journal,
     write_journal,
 )
+from .managed_paths import normalized_file_mode
 from .project_lock import LockedProject, require_project_lock
 from .reconciliation import (
     DeleteOperation,
@@ -47,12 +50,21 @@ class PreparedTransaction:
     plan: ReconciliationPlan
 
 
+def _replacement_mode(live: int, candidate: int) -> int:
+    if not candidate & S_IXUSR:
+        return live & ~0o111
+    if not live & S_IXUSR:
+        return live | ((live & 0o444) >> 2)
+    return live
+
+
 def _operations(
     root: Directory, plan: ReconciliationPlan, previous: ProjectState
 ) -> tuple[Operation, ...]:
     managed = {entry.path: entry for entry in previous.files}
     missing = set()
     files = []
+    new_file_mask = None
     mutations = sorted(
         (
             op
@@ -86,6 +98,15 @@ def _operations(
                         ):
                             missing.add(prefix)
             candidate = op.candidate if isinstance(op, WriteOperation) else None
+            if candidate is not None:
+                # Use the same live snapshot for the write mode and the backup.
+                if snapshot is None:
+                    if new_file_mask is None:
+                        new_file_mask = creation_mode(0o7777)
+                    mode = candidate.mode & new_file_mask
+                else:
+                    mode = _replacement_mode(snapshot.mode, candidate.mode)
+                candidate = replace(candidate, mode=mode)
             files.append(
                 (
                     path,
@@ -115,11 +136,29 @@ def prepare_transaction(
     location = project.metadata.path / "transactions"
     identifier = secrets.token_hex(8)
     previous = capture_live_state(project.metadata, previous_state)
+    operations = _operations(project.root, plan, previous_state)
+    # The installed mode can lack owner execute if the live file lacks owner
+    # read permission, or the creation umask masks it. Track the installed bit.
+    written_modes = {
+        op.path: normalized_file_mode(op.candidate.mode)
+        for op in operations
+        if op.candidate is not None
+    }
+    result = replace(
+        plan.result_state,
+        files=tuple(
+            (
+                replace(entry, mode=mode, executable=bool(mode & S_IXUSR))
+                if (mode := written_modes.get(entry.path)) is not None
+                and bool(mode & S_IXUSR) != entry.executable
+                else entry
+            )
+            for entry in plan.result_state.files
+        ),
+    )
+    plan = replace(plan, result_state=result)
     journal = Journal(
-        identifier,
-        _operations(project.root, plan, previous_state),
-        previous,
-        candidate_state(plan.result_state, previous),
+        identifier, operations, previous, candidate_state(result, previous)
     )
     temporary = f".{identifier}.tmp"
     prepared = f"{identifier}.prepared"

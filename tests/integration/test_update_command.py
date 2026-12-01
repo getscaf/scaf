@@ -89,6 +89,34 @@ def test_update_after_checkout_with_different_umask(tmp_path, monkeypatch, capsy
     )
 
 
+@pytest.mark.parametrize(
+    ("live_mode", "candidate_executable", "expected_mode"),
+    [(0o600, False, 0o600), (0o600, True, 0o700), (0o700, False, 0o600)],
+)
+def test_update_preserves_live_permissions_on_replacement(
+    tmp_path, monkeypatch, live_mode, candidate_executable, expected_mode
+):
+    parent = make_parent(tmp_path / "parent", files={"file": "old"})
+    if live_mode & stat.S_IXUSR:
+        (parent / "template/file").chmod(0o755)
+        commit_files(parent, {}, "Make original file executable")
+    project = create_project(parent, monkeypatch)
+    target = project / "file"
+    target.chmod(live_mode)
+
+    source = parent / "template/file"
+    source.chmod(0o755 if candidate_executable else 0o644)
+    commit_files(parent, {"template/file": "new"}, "Refresh file and mode")
+
+    old_umask = os.umask(0o022)
+    try:
+        assert main(["update"]) == 0
+    finally:
+        os.umask(old_umask)
+    assert target.read_bytes() == b"new"
+    assert stat.S_IMODE(target.stat().st_mode) == expected_mode
+
+
 def test_update_touches_more_directories_than_open_file_limit(tmp_path, monkeypatch):
     parent = make_parent(tmp_path / "parent")
     project = create_project(parent, monkeypatch)
