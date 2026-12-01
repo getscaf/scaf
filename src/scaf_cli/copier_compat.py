@@ -832,7 +832,11 @@ class Copier81Compatibility:
 
     def answer_environment(self, worker: Worker) -> Environment:
         self.require_supported_version()
-        return worker.jinja_env.overlay(undefined=StrictUndefined)
+        environment = worker.jinja_env.overlay(undefined=StrictUndefined)
+        if self._child_name is None:
+            # Mappings share parent filters, but not the render-only scaf context.
+            register_builtin_filters(environment)
+        return environment
 
     def secret_questions(self, worker: Worker) -> frozenset[str]:
         self.require_supported_version()

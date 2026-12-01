@@ -134,6 +134,27 @@ def test_create_rejects_rendered_case_aliases_with_identical_bytes(
     assert not destination.exists()
 
 
+def test_create_maps_child_answers_with_builtin_parent_filters(parent, tmp_path):
+    create_copier_template(
+        tmp_path / "child",
+        {"selected": {"type": "str"}},
+        {"selected.txt.jinja": "{{ selected }}"},
+    )
+    source = parent(
+        config={"lines": "drop this\nkeep this"},
+        dependencies=[
+            {
+                "name": "tool",
+                "repo": "../child",
+                "answers": {"selected": "{{ lines | lines_matching('^keep') }}"},
+            }
+        ],
+    )
+    destination = tmp_path / "project"
+    assert main(["create", str(source), str(destination), "--defaults"]) == 0
+    assert (destination / "selected.txt").read_text() == "keep this"
+
+
 @pytest.mark.usefixtures("resolution_scratch")
 def test_create_composes_three_children_and_persists_state(
     parent, tmp_path, monkeypatch
