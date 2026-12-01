@@ -294,6 +294,41 @@ def test_validate_checks_dirty_working_copy_and_resolves_child_from_git_root(
     assert ("child source and answer keys" in output.out) == offline
 
 
+@pytest.mark.parametrize("flag", ["assume-unchanged", "skip-worktree"])
+def test_validate_reports_hidden_manifest_change(
+    tmp_path, isolate_git_config, capsys, flag
+):
+    parent = make_parent(tmp_path / "parent", {}, git=True)
+    head = git(parent, "rev-parse", "HEAD")
+    git(parent, "update-index", f"--{flag}", "scaf.yaml")
+    (parent / "scaf.yaml").write_text("dependencies: []\n")
+    assert not git(parent, "status", "--porcelain")
+
+    assert main(["validate", str(parent), "--offline"]) == 0
+    output = capsys.readouterr()
+    assert output.err == ""
+    assert output.out.splitlines()[0] == (
+        f"Scaf Validation — {parent} — working copy at {head} with uncommitted changes"
+    )
+
+
+def test_validate_reports_unknown_when_sparse_status_is_empty(
+    tmp_path, isolate_git_config, capsys
+):
+    parent = make_parent(tmp_path / "parent", {}, git=True)
+    head = commit_files(parent, {"excluded/file": "content\n"}, "Add excluded file")
+    git(parent, "sparse-checkout", "set", "--cone", "template")
+    assert not (parent / "excluded/file").exists()
+    assert not git(parent, "status", "--porcelain")
+
+    assert main(["validate", str(parent), "--offline"]) == 0
+    output = capsys.readouterr()
+    assert output.err == ""
+    assert output.out.splitlines()[0] == (
+        f"Scaf Validation — {parent} — working copy at {head}, Git status unavailable"
+    )
+
+
 @pytest.mark.parametrize(
     ("offline", "child_locator"),
     [(False, "absolute"), (False, "relative"), (False, "file"), (True, "absolute")],

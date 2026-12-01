@@ -71,8 +71,12 @@ def _working_copy_summary(
     head = dirty = None
     with suppress(ScafResolveError):
         head = git.head(worktree)
-    with suppress(ScafResolveError):
-        dirty = git.has_worktree_changes(worktree)
+    with suppress(ScafResolveError, OSError):
+        if git.is_sparse(worktree):
+            # A full HEAD index would mistake sparse omissions for deletions.
+            dirty = git.has_worktree_changes(worktree) or None
+        else:
+            dirty = not git.is_clean(worktree)
     return WorkingCopySummary(root, in_git=True, head=head, dirty=dirty)
 
 
