@@ -4,14 +4,35 @@ import select
 import signal
 import subprocess
 import sys
+import tempfile
 
 import pytest
-from support.transaction_projects import fixture_project, put, snapshot
+from support.copier_templates import create_copier_template
+from support.failing_file_ops import FailingFileOps
+from support.git_repositories import commit_files
+from support.transaction_projects import (
+    fixture_project,
+    load_project_state,
+    put,
+    snapshot,
+)
 
+from scaf_cli import transaction_fs
+from scaf_cli.cli import main
 from scaf_cli.errors import ScafTransactionError
-from scaf_cli.project_lock import project_lock
+from scaf_cli.git_client import GitClient
+from scaf_cli.project_lock import project_lock, require_project_lock
 from scaf_cli.recovery import recover_transactions
-from scaf_cli.transactions import prepare_transaction, rollback_transaction
+from scaf_cli.state_files import serialize_project_state
+from scaf_cli.transactions import (
+    load_prepared_transaction,
+    prepare_transaction,
+    rollback_transaction,
+)
+
+pytestmark = pytest.mark.filterwarnings(
+    "ignore:GitWildMatchPattern .* is deprecated:DeprecationWarning:pathspec"
+)
 
 
 def test_tmp_and_partial_terminal_journals_receive_cleanup_only(tmp_path):
@@ -315,3 +336,142 @@ def test_invalid_journal_blocks_recovery_without_touching_project(tmp_path, dama
         with pytest.raises(ScafTransactionError, match="Recover existing"):
             prepare_transaction(tmp_path, plan, previous)
     assert snapshot(tmp_path) == original
+
+
+@pytest.fixture
+def updatable_project(tmp_path, isolate_git_config, monkeypatch):
+    scratch = tmp_path / "temporary"
+    scratch.mkdir()
+    monkeypatch.setenv("TMPDIR", str(scratch))
+    monkeypatch.setattr(tempfile, "tempdir", None)
+    parent = create_copier_template(
+        tmp_path / "parent",
+        {"_subdirectory": "template"},
+        {"scaf.yaml": "{}\n", "template/file": "old"},
+    )
+    project = tmp_path / "my-project"
+    assert main(["create", str(parent), str(project), "--defaults"]) == 0
+    monkeypatch.chdir(project)
+    yield parent, project
+    assert not list(scratch.iterdir())
+
+
+def test_lock_and_recovery_errors_stop_update_before_reading_state(
+    updatable_project, monkeypatch, capsys
+):
+    _, project = updatable_project
+    (project / ".scaf/state.json").unlink()
+    journal = project / ".scaf/transactions/0123456789abcdef.prepared"
+    journal.mkdir(parents=True)
+    before = snapshot(project)
+
+    def forbid_clone(*args, **kwargs):
+        pytest.fail("Update tried to clone before acquiring the lock and recovering")
+
+    monkeypatch.setattr(GitClient, "clone", forbid_clone)
+
+    with project_lock(project):
+        assert main(["update"]) == 2
+        assert "Another Scaf process" in capsys.readouterr().err
+    assert main(["update"]) == 2
+    error = capsys.readouterr().err
+    assert error.startswith("ScafTransactionError:") and journal.name in error
+    assert journal.is_dir() and snapshot(project) == before
+
+
+def test_prepared_recovery_restores_inputs_before_update_reads_them(
+    tmp_path, isolate_git_config, monkeypatch, capsys
+):
+    project = tmp_path / "project"
+    project.mkdir()
+    previous, plan = fixture_project(project)
+    lock_path = project / ".scaf/lock.yml"
+    lock_path.chmod(0o640)
+    with project_lock(project):
+        transaction = prepare_transaction(project, plan, previous)
+    (
+        project / "old.txt"
+    ).unlink()  # Crash after the prepared transaction deleted a file.
+    lock_path.write_bytes(serialize_project_state(plan.result_state)["lock.yml"])
+    monkeypatch.chdir(project)
+
+    assert main(["update"]) == 2  # Recovered state points to a nonexistent repository.
+    assert capsys.readouterr().err.startswith("ScafResolveError:")
+    assert load_project_state(project) == previous
+    assert (project / "old.txt").read_bytes() == b"delete me"
+    assert not transaction.journal_root.exists()
+
+
+@pytest.mark.parametrize("terminal", [False, True], ids=["rollback", "committed"])
+def test_update_transaction_prepares_before_writes_and_honors_commit_marker(
+    updatable_project, monkeypatch, capsys, terminal
+):
+    parent, project = updatable_project
+    new = commit_files(parent, {"template/file": "new"}, "Refresh file")
+    before = snapshot(project)
+    journal_root = project / ".scaf/transactions"
+    prepared = []
+
+    def inspect_prepared():
+        require_project_lock(project)
+        assert snapshot(project) == before
+        (journal,) = journal_root.glob("*.prepared")
+        on_disk = load_prepared_transaction(journal, project)
+        assert on_disk.plan.result_state.lock["parent"]["commit"] == new
+        assert on_disk.plan.result_state.manifest["parent"]["requested_ref"] == "main"
+        assert (journal / "backups/0").read_bytes() == b"old"
+        assert (journal / "candidates/0").read_bytes() == b"new"
+        prepared.append(journal)
+        if terminal:
+            failing.after = ("rename", ".committed", fail_next_sync)
+
+    def fail_next_sync():
+        require_project_lock(project)
+        failing.faults.append(("fsync", "/transactions"))
+
+    failing = FailingFileOps(
+        transaction_fs.file_ops,
+        *([] if terminal else [("rename", ".committed")]),
+        after=("rename", ".prepared", inspect_prepared),
+    )
+    monkeypatch.setattr(transaction_fs, "file_ops", failing)
+
+    assert main(["update", "--vcs-ref", "main"]) == 2
+    assert "ScafTransactionError:" in capsys.readouterr().err
+    assert len(prepared) == 1 and not failing.faults
+    if not terminal:
+        assert snapshot(project) == before
+        assert not list(journal_root.iterdir())
+    else:
+        assert (project / "file").read_text() == "new"
+        assert load_project_state(project).manifest["parent"]["requested_ref"] == "main"
+        assert list(journal_root.iterdir()) == [prepared[0].with_suffix(".committed")]
+        assert main(["update"]) == 0
+        assert not list(journal_root.iterdir())
+        assert (project / "file").read_text() == "new"
+
+
+def test_interrupted_update_reports_exit_130_and_recovers_on_status(
+    updatable_project, monkeypatch, capsys
+):
+    parent, project = updatable_project
+    commit_files(parent, {"template/file": "new"}, "Refresh file")
+    before = snapshot(project)
+    capsys.readouterr()
+
+    def interrupt():
+        raise KeyboardInterrupt
+
+    failing = FailingFileOps(
+        transaction_fs.file_ops, after=("replace", "/file", interrupt)
+    )
+    monkeypatch.setattr(transaction_fs, "file_ops", failing)
+
+    assert main(["update"]) == 130
+    assert capsys.readouterr().err == "scaf: interrupted\n"
+    assert (project / "file").read_text() == "new"
+    (journal,) = (project / ".scaf/transactions").glob("*.prepared")
+
+    assert main(["status"]) == 0
+    assert not journal.exists()
+    assert snapshot(project) == before
