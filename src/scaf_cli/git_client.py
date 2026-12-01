@@ -96,6 +96,13 @@ class GitClient:
             )
         ) or self._hidden_paths_dirty(path, entries, *pathspec)
 
+    def worktree_paths(self, path: Path) -> tuple[str, ...]:
+        """List tracked and unignored untracked paths relative to the given directory."""
+        output = self._run(
+            path, "ls-files", "-z", "--cached", "--others", "--exclude-standard"
+        )
+        return tuple(name for name in output.split("\0") if name)
+
     def is_sparse(self, path: Path) -> bool:
         return (
             self._run(

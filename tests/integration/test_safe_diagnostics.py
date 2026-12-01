@@ -63,7 +63,9 @@ def test_parent_lookup_failure_never_discloses_answer(tmp_path, command):
         ("lines_matching(private + '[')", "regular expression"),
     ],
 )
-def test_filter_failure_does_not_quote_values(tmp_path, boundary, expression, diagnostic):
+def test_filter_failure_does_not_quote_values(
+    tmp_path, boundary, expression, diagnostic
+):
     value = "{{ 'safe' | " + expression + " }}"
     manifest = {}
     files = {"template/output.jinja": value if boundary == "render" else "safe\n"}

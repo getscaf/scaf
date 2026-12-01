@@ -168,24 +168,41 @@ def _load_confined_config(config_path: Path, quiet: bool = False) -> dict:
     return config
 
 
-def _validate_checkout(checkout: Path) -> None:
+def _validate_checkout(checkout: Path, source_paths: tuple[str, ...] | None) -> None:
+    # A working copy can contain ignored files. Only visit Git's paths and
+    # their ancestors; an ancestor may itself have become a symlink.
+    selected: dict[Path, set[Path]] = {}
+    if source_paths is not None:
+        for path in source_paths:
+            directory = checkout
+            for part in Path(path).parts:
+                entry = directory / part
+                selected.setdefault(directory, set()).add(entry)
+                directory = entry
+
     ancestors: set[Path] = set()
     visited: set[Path] = set()
 
     def visit(directory: Path, real_directory: Path) -> None:
-        if real_directory in ancestors:
-            path = directory.relative_to(checkout).as_posix()
-            raise ScafValidationError(f"Unsafe source directory cycle at '{path}'.")
         if real_directory in visited:
             return
         ancestors.add(real_directory)
-        for entry in sorted(directory.iterdir()):
+        entries = (
+            directory.iterdir() if source_paths is None else selected.get(directory, ())
+        )
+        for entry in sorted(entries):
             path = entry.relative_to(checkout).as_posix()
             if path == ".git":
                 continue
-            mode = entry.lstat().st_mode
+            try:
+                mode = entry.lstat().st_mode
+            except FileNotFoundError:
+                if source_paths is None:
+                    raise
+                continue  # A cached path can be deleted or absent in a sparse checkout.
             resolved = real_directory / entry.name
-            if stat.S_ISLNK(mode):
+            symlink = stat.S_ISLNK(mode)
+            if symlink:
                 try:
                     resolved = entry.resolve(strict=True)
                 except (OSError, RuntimeError) as error:
@@ -196,7 +213,13 @@ def _validate_checkout(checkout: Path) -> None:
                     raise ScafValidationError(f"Unsafe source symlink '{path}'.")
                 mode = resolved.lstat().st_mode
             if stat.S_ISDIR(mode):
-                visit(entry, resolved)
+                if resolved in ancestors:
+                    raise ScafValidationError(
+                        f"Unsafe source directory cycle at '{path}'."
+                    )
+                # Git records working-copy symlinks themselves, not their contents.
+                if source_paths is None or not symlink:
+                    visit(entry, resolved)
             elif not stat.S_ISREG(mode):
                 raise ScafValidationError(f"Invalid non-regular source path '{path}'.")
 
@@ -540,10 +563,12 @@ class Copier81Compatibility:
     def _owner(self) -> str:
         return "Parent" if self._child_name is None else f"Child {self._child_name!r}"
 
-    def _validate_question_checkout(self, worker: Worker) -> None:
+    def _validate_question_checkout(
+        self, worker: Worker, source_paths: tuple[str, ...] | None = None
+    ) -> None:
         # The config and the Jinja loader can read files above _subdirectory.
         try:
-            _validate_checkout(self.template_snapshot(worker))
+            _validate_checkout(self.template_snapshot(worker), source_paths)
         except ScafValidationError as error:
             raise ScafValidationError(f"{self._owner}: {error}") from error
 
@@ -555,10 +580,11 @@ class Copier81Compatibility:
             names = ", ".join(repr(name) for name in sorted(unknown))
             raise ScafValidationError(f"{self._owner} has unknown questions: {names}")
 
-    def validate_questions(self, worker: Worker, *, working_copy: bool = False) -> None:
+    def validate_questions(
+        self, worker: Worker, *, source_paths: tuple[str, ...] | None = None
+    ) -> None:
         """Load Copier's declarations and extensions without evaluating answers."""
-        if not working_copy:
-            self._validate_question_checkout(worker)
+        self._validate_question_checkout(worker, source_paths)
         try:
             worker._check_unsafe("copy")
             questions = worker.template.questions_data

@@ -58,15 +58,14 @@ def validate_questions(
     supplied: Mapping[str, object],
     *,
     child_name: str | None = None,
+    source_paths: tuple[str, ...] | None = None,
 ) -> None:
     """Load trusted Copier questions and check supplied keys without collecting answers."""
     adapter = Copier81Compatibility(child_name=child_name)
     with _question_worker(
         adapter, source, supplied, defaults=True, quiet=True
     ) as worker:
-        # A Path supplies a live parent for static validation. Check its
-        # confined config without scanning unrelated development files.
-        adapter.validate_questions(worker, working_copy=isinstance(source, Path))
+        adapter.validate_questions(worker, source_paths=source_paths)
 
 
 @contextmanager

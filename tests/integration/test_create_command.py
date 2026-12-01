@@ -83,6 +83,27 @@ def test_online_validate_ignores_venv_symlink_and_create_uses_commit(parent, tmp
     assert not (destination / ".venv").exists()
 
 
+def test_online_validate_rejects_committed_escaping_source_symlink(
+    parent, tmp_path, capsys
+):
+    source = parent()
+    outside = tmp_path / "outside"
+    outside.write_text("outside\n")
+    link = source / "template/outside"
+    link.symlink_to(outside)
+    git(source, "add", "template/outside")
+    git(source, "commit", "-m", "Add escaping symlink")
+
+    destination = tmp_path / "project"
+    assert main(["create", str(source), str(destination), "--defaults"]) == 2
+    create_error = capsys.readouterr().err
+    assert create_error == (
+        "ScafValidationError: Parent: Unsafe source symlink 'template/outside'.\n"
+    )
+    assert main(["validate", str(source)]) == 2
+    assert capsys.readouterr().err == create_error
+
+
 @pytest.mark.parametrize(
     "require_render", [False, True], ids=["child-only", "render-rule"]
 )

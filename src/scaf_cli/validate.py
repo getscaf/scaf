@@ -107,7 +107,9 @@ def _validate_local_parent(
             workspace.enter_context(
                 Copier81Compatibility.clone_directories(workspace.root)
             )
-            validate_questions(root, {})
+            # Non-Git parents retain config-only validation, without a tree walk.
+            source_paths = git.worktree_paths(root) if worktree is not None else ()
+            validate_questions(root, {}, source_paths=source_paths)
             _validate_children(workspace, worktree or root, manifest)
     return _report(
         _working_copy_summary(git, root, worktree), manifest, offline=offline
