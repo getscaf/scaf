@@ -20,6 +20,7 @@
           buildInputs = [
             pkgs.copier
             pkgs.nodejs
+            pkgs.just
             pkgs.nix-prefetch-git
             pkgs.python3
             pkgs.python3.pkgs.black

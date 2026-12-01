@@ -4,18 +4,14 @@ This project uses Python and shell scripts.
 
 ## Commands
 
-Use uv with Python 3.12 from the repository root, as described in
-[CONTRIBUTING.md](CONTRIBUTING.md). If a Nix shell exports `PYTHONPATH`, unset it
-before running the uv commands.
+Run checks through `just` from the repository root. The `justfile` is the single
+list of project checks; CI runs `just check`.
 
-- **Setup:** `uv sync --extra test --group dev`
-- **Testing:** `uv run pytest -q`; for focused tests, see CONTRIBUTING.md.
-- **Linting:** `uv run ruff check .`
-- **Formatting:** `uv run black .` and `uv run isort .`
-- **Security:** `uv run bandit -r .`
-- **Shell linting:** `shellcheck scaf install.sh`
-- **Packaging:** `uv build`
-- **Pre-commit:** `uv run pre-commit run --all-files`
+- **All checks:** `just check` (run before pushing)
+- **Setup:** `just setup`
+- **Tests:** `just test`, or `just test <pytest args>` for focused runs
+- **Formatting, linting and security:** `just lint`, which runs the pre-commit
+  hooks and ShellCheck
 
 The `test-scaf.sh` script tests Copier templates, not the Scaf CLI.
 

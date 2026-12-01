@@ -49,18 +49,17 @@ packages.
 
 ### Testing
 
-Use uv with Python 3.12 from the repository root. Run tests in the project
-virtual environment so they use the pinned Copier 8.1.0 rather than a system
-Copier. If a Nix shell exports `PYTHONPATH`, unset it for these commands.
+Use uv with Python 3.12 from the repository root and run checks through
+[`just`](https://just.systems/) (included in the Nix shell). The `justfile`
+runs tests in the project virtual environment, so they use the pinned Copier
+8.1.0 rather than a system Copier, and it ignores any `PYTHONPATH` that a Nix
+shell exports.
 
 ```sh
-uv sync --extra test --group dev
-uv run pytest -q
-uv run pytest tests/unit -q
-uv run pytest tests/integration/test_legacy_cli.py tests/test_install.py -q
-shellcheck scaf install.sh
-uv build
-uv run pre-commit run --all-files
+just check                                   # everything CI runs
+just test                                    # full test suite
+just test tests/unit                         # focused tests
+just lint                                    # pre-commit hooks and ShellCheck
 ```
 
 Keep Git/Copier tests offline: make repositories, refs and commits in `tmp_path`

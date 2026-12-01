@@ -13,13 +13,9 @@ jobs:
           python-version: '3.12'
       - name: Install ShellCheck
         run: sudo apt-get update && sudo apt-get install --yes shellcheck
+      - uses: extractions/setup-just@v3
       - name: Check application
-        run: |
-          uv sync --extra test --group dev
-          uv run pytest -q
-          shellcheck scaf install.sh
-          uv build
-          uv run pre-commit run --all-files
+        run: just check
 
   setup:
     environment: dev
