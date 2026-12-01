@@ -60,6 +60,32 @@ def test_non_git_fallback_uses_trusted_copier_and_real_destination(
     assert "label: supplied" in (destination / ".copier-answers.yml").read_text()
 
 
+@pytest.mark.parametrize("compose", [False, True], ids=["fallback", "compose"])
+def test_absolute_config_include_uses_native_copier_only_for_fallback(
+    tmp_path, isolate_git_config, capsys, compose
+):
+    included = tmp_path / "external.yml"
+    included.write_text("_subdirectory: template\nlabel: included\n")
+    source = tmp_path / "source"
+    config = f"!include {included}\n"
+    files = {"copier.yaml": config, "template/value.jinja": "{{ label }}"}
+    destination = tmp_path / "scaf-output"
+    if compose:
+        create_copier_template(source, {}, {**files, "scaf.yaml": "{}\n"})
+        assert create(source, destination, "--defaults") == 2
+        assert "Invalid !include" in capsys.readouterr().err
+        assert not destination.exists()
+    else:
+        (source / "template").mkdir(parents=True)
+        for path, text in files.items():
+            (source / path).write_text(text)
+        native = tmp_path / "native-output"
+        copier.run_copy(str(source), native, defaults=True, quiet=True)
+        assert (native / "value").read_text() == "included"
+        assert create(source, destination, "--defaults") == 0
+        assert (destination / "value").read_bytes() == (native / "value").read_bytes()
+
+
 @pytest.mark.parametrize(
     ("config", "supplied", "rendered"),
     [

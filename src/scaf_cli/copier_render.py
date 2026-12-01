@@ -68,7 +68,7 @@ def render_parent(
         checkout = None
         try:
             with (
-                adapter.translate_errors(),
+                adapter.translate_errors(confine_config=True),
                 Worker(
                     src_path=str(source.root),
                     vcs_ref=source.commit,
@@ -113,7 +113,7 @@ def render_child(
         checkout = None
         try:
             with (
-                adapter.translate_errors(),
+                adapter.translate_errors(confine_config=True),
                 Worker(
                     src_path=str(source.root),
                     vcs_ref=source.commit,

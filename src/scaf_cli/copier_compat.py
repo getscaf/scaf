@@ -858,12 +858,13 @@ class Copier81Compatibility:
 
     @staticmethod
     @contextmanager
-    def translate_errors() -> Iterator[None]:
+    def translate_errors(*, confine_config: bool = False) -> Iterator[None]:
         Copier81Compatibility.require_supported_version()
-        # All adapter Worker operations share this scope. Copier lazily reads
-        # its config from Template._raw_config as questions or rendering need it.
+        # Copier reads config lazily. Apply Compose include rules only while a
+        # Compose Worker loads questions or renders, not for native copy.
         original = template.load_template_config
-        template.load_template_config = _load_confined_config
+        if confine_config:
+            template.load_template_config = _load_confined_config
         try:
             yield
         except ScafError:
@@ -873,4 +874,5 @@ class Copier81Compatibility:
         except (UserMessageError, UnsafeTemplateError) as error:
             raise ScafTemplateError("\n".join(map(str, error.args))) from error
         finally:
-            template.load_template_config = original
+            if confine_config:
+                template.load_template_config = original

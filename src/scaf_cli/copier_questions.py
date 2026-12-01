@@ -37,7 +37,7 @@ def _question_worker(
     # No ambient .copier-answers.yml or project files should affect questions.
     with (
         TemporaryDirectory() as scratch,
-        adapter.translate_errors(),
+        adapter.translate_errors(confine_config=True),
         Worker(
             src_path=str(root),
             vcs_ref=ref,
