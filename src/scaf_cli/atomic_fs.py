@@ -4,7 +4,6 @@ import os
 import subprocess
 import sys
 from pathlib import Path
-from sys import executable
 
 from .errors import ScafTransactionError
 
@@ -18,7 +17,7 @@ def creation_mode(mode: int) -> int:
     # POSIX only exposes umask via a setter. Read it in a child so no other
     # thread can create a file while the parent process's mask is cleared.
     mask = subprocess.check_output(  # nosec B603
-        [executable, "-I", "-S", "-c", "import os; print(os.umask(0))"]
+        [sys.executable, "-I", "-S", "-c", "import os; print(os.umask(0))"]
     )
     return mode & ~int(mask)
 
