@@ -64,7 +64,9 @@ def validate_questions(
     with _question_worker(
         adapter, source, supplied, defaults=True, quiet=True
     ) as worker:
-        adapter.validate_questions(worker)
+        # A Path supplies a live parent for static validation. Check its
+        # confined config without scanning unrelated development files.
+        adapter.validate_questions(worker, working_copy=isinstance(source, Path))
 
 
 @contextmanager

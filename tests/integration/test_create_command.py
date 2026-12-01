@@ -69,6 +69,20 @@ def test_create_composes_into_missing_nested_destination(parent, tmp_path, monke
     assert list(destination.parent.iterdir()) == [destination]
 
 
+def test_online_validate_ignores_venv_symlink_and_create_uses_commit(parent, tmp_path):
+    source = parent(files={".gitignore": ".venv/\n"})
+    interpreter = source / ".venv/bin/python"
+    interpreter.parent.mkdir(parents=True)
+    interpreter.symlink_to(sys.executable)
+    assert git(source, "status", "--porcelain") == ""
+
+    assert main(["validate", str(source)]) == 0
+    destination = tmp_path / "project"
+    assert main(["create", str(source), str(destination), "--defaults"]) == 0
+    assert (destination / "name").read_text() == "project"
+    assert not (destination / ".venv").exists()
+
+
 @pytest.mark.parametrize(
     "require_render", [False, True], ids=["child-only", "render-rule"]
 )

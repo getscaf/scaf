@@ -555,9 +555,10 @@ class Copier81Compatibility:
             names = ", ".join(repr(name) for name in sorted(unknown))
             raise ScafValidationError(f"{self._owner} has unknown questions: {names}")
 
-    def validate_questions(self, worker: Worker) -> None:
+    def validate_questions(self, worker: Worker, *, working_copy: bool = False) -> None:
         """Load Copier's declarations and extensions without evaluating answers."""
-        self._validate_question_checkout(worker)
+        if not working_copy:
+            self._validate_question_checkout(worker)
         try:
             worker._check_unsafe("copy")
             questions = worker.template.questions_data
