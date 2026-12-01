@@ -104,8 +104,10 @@ def evaluate_answer_mapping(
                 evaluated = environment.from_string(value).render(**parent_answers)
             # Lazy select/map filters may raise only when consumed here.
             result[name] = storable_value(label, evaluated)
-        except ScafError:
+        except ScafAnswerError:
             raise
+        except ScafError as error:
+            raise ScafAnswerError(f"{label} failed: {error}") from error
         except Exception as error:
             raise ScafAnswerError(
                 f"{label} failed ({type(error).__name__})."

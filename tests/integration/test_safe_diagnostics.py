@@ -54,6 +54,7 @@ def test_parent_lookup_failure_never_discloses_answer(tmp_path, command):
 
 
 @pytest.mark.usefixtures("isolate_git_config")
+@pytest.mark.parametrize("boundary", ["render", "mapping"])
 @pytest.mark.parametrize(
     ("expression", "diagnostic"),
     [
@@ -62,21 +63,36 @@ def test_parent_lookup_failure_never_discloses_answer(tmp_path, command):
         ("lines_matching(private + '[')", "regular expression"),
     ],
 )
-def test_filter_failure_does_not_quote_render_values(tmp_path, expression, diagnostic):
+def test_filter_failure_does_not_quote_values(tmp_path, boundary, expression, diagnostic):
+    value = "{{ 'safe' | " + expression + " }}"
+    manifest = {}
+    files = {"template/output.jinja": value if boundary == "render" else "safe\n"}
+    if boundary == "mapping":
+        child = create_copier_template(
+            tmp_path / "child", {"selected": {"type": "str"}}, {"child.txt": "safe\n"}
+        )
+        manifest["dependencies"] = [
+            {"name": "tool", "repo": str(child), "answers": {"selected": value}}
+        ]
+    files["scaf.yaml"] = yaml.safe_dump(manifest)
     parent = create_copier_template(
         tmp_path / "parent",
         {"_subdirectory": "template", "private": {"secret": True, "default": SENTINEL}},
-        {
-            "scaf.yaml": "{}\n",
-            "template/output.jinja": "{{ 'safe' | " + expression + " }}",
-        },
+        files,
     )
-    assert_safe_failure(
-        scaf(tmp_path, "preview", parent, "--defaults"),
-        "ScafTemplateError",
-        "template/output.jinja",
-        diagnostic,
-    )
+    if boundary == "mapping":
+        result = scaf(tmp_path, "create", parent, "project", "--defaults")
+        assert_safe_failure(
+            result, "ScafAnswerError", "Child 'tool' answer 'selected'", diagnostic
+        )
+        assert not (tmp_path / "project").exists()
+    else:
+        assert_safe_failure(
+            scaf(tmp_path, "preview", parent, "--defaults"),
+            "ScafTemplateError",
+            "template/output.jinja",
+            diagnostic,
+        )
 
 
 @pytest.mark.usefixtures("isolate_git_config")
