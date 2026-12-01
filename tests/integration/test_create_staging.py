@@ -369,7 +369,9 @@ def test_linux_rename_error_removes_candidate_without_fallback(
         ctypes.set_errno(code)
         return -1
 
-    monkeypatch.setattr(atomic_fs, "sys", SimpleNamespace(platform="linux", executable=sys.executable))
+    monkeypatch.setattr(
+        atomic_fs, "sys", SimpleNamespace(platform="linux", executable=sys.executable)
+    )
     monkeypatch.setattr(
         atomic_fs.ctypes,
         "CDLL",
@@ -405,7 +407,9 @@ def test_macos_dispatch_passes_exclusive_flag_and_translates_errno(
         os.rename(src, dst)
         return 0
 
-    monkeypatch.setattr(atomic_fs, "sys", SimpleNamespace(platform="darwin", executable=sys.executable))
+    monkeypatch.setattr(
+        atomic_fs, "sys", SimpleNamespace(platform="darwin", executable=sys.executable)
+    )
     monkeypatch.setattr(
         atomic_fs.ctypes,
         "CDLL",
@@ -455,7 +459,9 @@ def test_macos_staging_uses_exclusive_rename_under_resolved_parent(
         if has_fd_rename
         else SimpleNamespace(renamex_np=renamex_np)
     )
-    monkeypatch.setattr(atomic_fs, "sys", SimpleNamespace(platform="darwin", executable=sys.executable))
+    monkeypatch.setattr(
+        atomic_fs, "sys", SimpleNamespace(platform="darwin", executable=sys.executable)
+    )
     monkeypatch.setattr(atomic_fs.ctypes, "CDLL", lambda *args, **kwargs: libc)
     staging.stage_create(alias / "project", render)
     assert list(other.iterdir()) == []
