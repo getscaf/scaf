@@ -333,6 +333,7 @@ def resolve_composition(
         inputs.ignore_removed,
         stored=inputs.stored,
         require_secret_defaults=inputs.require_secret_defaults,
+        declarations=request.parent.config,
     ) as questions:
         stored = {
             "parent": storable_answers(questions.answers, questions.secret_questions)
@@ -381,6 +382,7 @@ def resolve_composition(
         context,
         request.folder_name,
         finalize_tasks=request.finalize_tasks,
+        declarations=request.parent.config,
     )
     classifications = {}
     for child in children:

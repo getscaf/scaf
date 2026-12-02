@@ -61,6 +61,7 @@ def render_parent(
     folder_name: str,
     *,
     finalize_tasks: bool = False,
+    declarations: Mapping[str, object] | None = None,
 ) -> ParentRender:
     adapter = Copier81Compatibility()
     with TemporaryDirectory(prefix="scaf-parent-") as scratch:
@@ -81,6 +82,8 @@ def render_parent(
                 ) as worker,
             ):
                 checkout = worker.template.local_abspath
+                if declarations is not None:
+                    adapter.use_parent_config(worker, declarations)
                 adapter.render_without_tasks(worker, parent=True)
                 tasks = adapter.finalize_tasks(worker) if finalize_tasks else ()
             _remove_answers_artifacts(root, _PARENT_ANSWERS)

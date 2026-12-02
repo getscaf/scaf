@@ -9,6 +9,7 @@ from shutil import which
 
 import pytest
 import yaml
+from copier import template
 from support.copier_templates import create_copier_template
 from support.git_repositories import commit_files, git, init_repository
 from support.transaction_projects import load_project_state
@@ -67,6 +68,30 @@ def test_create_composes_into_missing_nested_destination(parent, tmp_path, monke
     assert (destination / "name").read_text() == "proj"
     assert (destination / ".scaf/state.json").is_file()
     assert list(destination.parent.iterdir()) == [destination]
+
+
+def test_create_loads_confined_parent_config_only_once(parent, tmp_path, monkeypatch):
+    source = parent(
+        files={
+            "copier.yaml": "_subdirectory: template\n---\n!include questions.yaml\n",
+            "questions.yaml": "greeting: hello\n",
+            "template/greeting.txt.jinja": "{{ greeting }}",
+        }
+    )
+    loads = []
+    load_config = template.load_template_config
+
+    def record_load(path, *args, **kwargs):
+        loads.append(path)
+        return load_config(path, *args, **kwargs)
+
+    # Scaf holds an alias to the underlying Copier parser for its confined loader.
+    monkeypatch.setattr(copier_compat, "load_template_config", record_load)
+    monkeypatch.setattr(template, "load_template_config", record_load)
+    destination = tmp_path / "project"
+    assert main(["create", str(source), str(destination), "--defaults"]) == 0
+    assert (destination / "greeting.txt").read_text() == "hello"
+    assert len(loads) == 1
 
 
 @pytest.mark.skipif(os.geteuid() == 0, reason="root can write to mode 0500 directories")

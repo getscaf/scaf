@@ -78,11 +78,14 @@ def parent_questions(
     *,
     stored: bool = False,
     require_secret_defaults: bool = False,
+    declarations: Mapping[str, object] | None = None,
 ) -> Iterator[ParentQuestions]:
     adapter = Copier81Compatibility(ignore_removed=ignore_removed)
     with _question_worker(
         adapter, source, supplied, defaults or not interactive, not interactive
     ) as worker:
+        if declarations is not None:
+            adapter.use_parent_config(worker, declarations)
         answers = adapter.collect_answers(
             worker, stored=stored, require_secret_defaults=require_secret_defaults
         )

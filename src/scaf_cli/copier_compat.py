@@ -3,7 +3,9 @@ import os
 import stat
 from collections.abc import Iterator, Mapping
 from contextlib import ExitStack, contextmanager
+from copy import deepcopy
 from dataclasses import dataclass
+from functools import partial
 from glob import iglob
 from pathlib import Path, PureWindowsPath
 from subprocess import CalledProcessError
@@ -480,11 +482,22 @@ class Copier81Compatibility:
             yield
 
     @staticmethod
+    def use_parent_config(worker: Worker, declarations: Mapping[str, object]) -> None:
+        # Workers filter and consume their own copy of Copier's raw config.
+        worker.template._raw_config = deepcopy(dict(declarations))
+
+    @staticmethod
     def parent_config(config_path: Path) -> dict:
-        Copier81Compatibility.require_supported_version()
+        root = config_path.parent
         try:
-            return _load_confined_config(config_path, quiet=True)
-        except (OSError, TypeError) as error:
+            with Copier81Compatibility.translate_errors(
+                confine_config=True, quiet_config=True
+            ):
+                parent = template.Template(str(root))
+                parent.local_abspath = root
+                # Keep Copier's duplicate-config check before caching declarations.
+                return parent._raw_config
+        except (OSError, TypeError, ConfigFileError) as error:
             raise ScafValidationError(
                 f"{config_path}: invalid Copier config ({type(error).__name__})"
             ) from error
@@ -889,13 +902,17 @@ class Copier81Compatibility:
 
     @staticmethod
     @contextmanager
-    def translate_errors(*, confine_config: bool = False) -> Iterator[None]:
+    def translate_errors(
+        *, confine_config: bool = False, quiet_config: bool = False
+    ) -> Iterator[None]:
         Copier81Compatibility.require_supported_version()
         # Copier reads config lazily. Apply Compose include rules only while a
         # Compose Worker loads questions or renders, not for native copy.
         original = template.load_template_config
         if confine_config:
-            template.load_template_config = _load_confined_config
+            template.load_template_config = partial(
+                _load_confined_config, quiet=quiet_config
+            )
         try:
             yield
         except ScafError:
