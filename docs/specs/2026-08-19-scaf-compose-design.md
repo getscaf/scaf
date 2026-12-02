@@ -176,7 +176,7 @@ Because the name is also a file name, Scaf rejects the name `parent` in any lett
 
 #### `repo`
 
-Required. A Git repository reference Scaf can resolve through Copier. Remote Git references and local Git repositories are valid. A local working tree must have a `HEAD` commit and no tracked, staged, or untracked changes; Scaf must not lock Copier's synthetic snapshot of a dirty tree.
+Required. A Git repository reference Scaf can resolve through Copier. Remote Git references and local Git repositories are valid. A local working tree must have a `HEAD` commit and no tracked, staged, or untracked changes; Scaf must not lock Copier's synthetic snapshot of a dirty tree. A local Compose parent inside a Git working tree must be the root of that repository, not a subdirectory.
 
 Compose accepts Copier 8.1 `gh:` and `gl:` shortcuts. Scaf expands them before Git operations by using Copier 8.1 rules:
 
@@ -836,7 +836,7 @@ Scaf validates:
 8. `prefer.source` references a known child.
 9. `answers` keys reference real child questions where resolvable.
 10. Jinja in `answers` references only allowed variables.
-11. The parent and every child source resolve to stable Git commits; local working trees are clean. `scaf validate` of a local parent path is the exception: it checks the parent as it is on disk (§14.3).
+11. The parent and every child source resolve to stable Git commits; local working trees are clean, and a local Git parent must be at its repository root. `scaf validate` of a local parent path checks the parent as it is on disk, so it need not be clean or under Git (§14.3), but the root requirement still applies when it is under Git.
 12. Every explicit parent and child selector has an unambiguous branch, tag, or commit classification.
 13. The `create` destination does not already exist.
 14. The parent `copier.yaml` sets `_subdirectory: template`.
@@ -994,7 +994,7 @@ Performs schema and static manifest validation.
 
 What it checks depends on the form of `<parent-repo-or-path>`:
 
-- **Local path:** Scaf validates the parent exactly as it is on disk, including uncommitted, staged, and untracked changes. It does not select a tag or branch, and the parent does not have to be a clean Git working tree or a Git repository. This is the template author's check before committing. A relative child repository path resolves against the parent's Git top-level directory, or against the given directory when the parent is not in a Git repository.
+- **Local path:** Scaf validates the parent exactly as it is on disk, including uncommitted, staged, and untracked changes. It does not select a tag or branch, and the parent does not have to be a clean Git working tree or a Git repository. This is the template author's check before committing. A relative child repository path resolves against the parent folder containing `scaf.yaml`.
 - **Remote Git URL:** Scaf resolves the parent the way `scaf create` does with no `--vcs-ref`: the highest non-prerelease PEP 440-valid tag, or `HEAD` when there is none. This is the check of what users get.
 
 The report states what was checked: the local path and, when the parent is in a Git repository, its `HEAD` commit and whether the tree has uncommitted changes; or, for a remote URL, the selected ref and commit.

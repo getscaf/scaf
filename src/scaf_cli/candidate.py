@@ -112,6 +112,13 @@ def require_parent_config(root: Path) -> Mapping[str, object]:
     return declarations
 
 
+def require_parent_repository_root(root: Path, worktree: Path | None) -> None:
+    if worktree is not None and worktree != root:
+        raise ScafResolveError(
+            f"Compose parent must be the root of its Git repository (inside {worktree})"
+        )
+
+
 def _has_manifest(root: Path) -> bool:
     return inspect_managed_path(root, "scaf.yaml").kind != "missing"
 
@@ -170,7 +177,9 @@ def resolve_compose_parent(
     if not is_remote(locator):
         root = _local_parent_path(locator, base)
         git = GitClient(scratch_root=workspace.root)
-        if git.is_repository(root):
+        worktree = git.worktree_root(root)
+        require_parent_repository_root(root, worktree)
+        if worktree is not None:
             _require_committed_manifest(git, root)
         elif (
             locked is None
@@ -206,7 +215,8 @@ def resolve_dispatch(
     if not is_remote(locator):
         local_root = _local_parent_path(locator, invocation_dir)
         parent_repo = str(local_root)
-        if not git.is_repository(local_root):
+        worktree = git.worktree_root(local_root)
+        if worktree != local_root:
             bare = git.is_bare_repository(local_root)
             if not local_root.is_dir() or bare:
                 if bare or git.is_bundle(local_root):
@@ -222,6 +232,7 @@ def resolve_dispatch(
                     "use a file:// URL for a bare Git repository or bundle."
                 )
             if _has_manifest(local_root):
+                require_parent_repository_root(local_root, worktree)
                 raise ScafResolveError(
                     f"Compose parent {parent_repo!r} must be a clean Git working tree."
                 )

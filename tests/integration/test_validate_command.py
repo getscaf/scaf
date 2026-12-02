@@ -8,7 +8,7 @@ from copier import Worker, vcs
 from copier.template import load_template_config
 from jinja2 import Template
 from support.copier_templates import create_copier_template
-from support.git_repositories import commit_files, create_tag, git, init_repository
+from support.git_repositories import commit_files, create_tag, git
 
 from scaf_cli import copier_compat
 from scaf_cli.cli import main
@@ -269,20 +269,18 @@ def test_online_rejects_duplicate_in_local_parent_after_tag(
 
 
 @pytest.mark.parametrize("offline", [False, True])
-def test_validate_checks_dirty_working_copy_and_resolves_child_from_git_root(
+def test_validate_checks_dirty_working_copy_and_resolves_child_from_parent(
     tmp_path, isolate_git_config, capsys, resolution_scratch, offline
 ):
-    repo = init_repository(tmp_path / "parent")
-    head = commit_files(repo, {"README.md": "Parent repository\n"}, "Initial commit")
+    parent = make_parent(tmp_path / "parent", {}, git=True)
+    head = git(parent, "rev-parse", "HEAD")
     create_copier_template(tmp_path / "child", {"declared": {"type": "str"}})
-    parent = make_parent(
-        repo / "working-template",
-        {
-            "dependencies": [
-                {"name": "child", "repo": "../child", "answers": {"declared": "value"}}
-            ]
-        },
-    )
+    manifest = {
+        "dependencies": [
+            {"name": "child", "repo": "../child", "answers": {"declared": "value"}}
+        ]
+    }
+    (parent / "scaf.yaml").write_text(yaml.safe_dump(manifest))
 
     assert main(["validate", str(parent), *(["--offline"] if offline else [])]) == 0
     output = capsys.readouterr()

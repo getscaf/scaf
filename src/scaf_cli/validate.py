@@ -3,7 +3,12 @@ from contextlib import contextmanager, suppress
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from .candidate import require_parent_config, resolve_child, resolve_compose_parent
+from .candidate import (
+    require_parent_config,
+    require_parent_repository_root,
+    resolve_child,
+    resolve_compose_parent,
+)
 from .copier_compat import Copier81Compatibility
 from .copier_questions import validate_questions
 from .errors import ScafResolveError, ScafValidationError
@@ -98,10 +103,11 @@ def _validate_local_parent(
         raise ScafValidationError(
             "A local Compose parent must have a regular scaf.yaml."
         )
-    manifest = load_manifest(root, __version__)
-    require_parent_config(root)
     git = GitClient()
     worktree = git.worktree_root(root)
+    require_parent_repository_root(root, worktree)
+    manifest = load_manifest(root, __version__)
+    require_parent_config(root)
     if not offline:
         with _validation_workspace() as workspace:
             workspace.enter_context(
@@ -110,7 +116,7 @@ def _validate_local_parent(
             # Non-Git parents retain config-only validation, without a tree walk.
             source_paths = git.worktree_paths(root) if worktree is not None else ()
             validate_questions(root, {}, source_paths=source_paths)
-            _validate_children(workspace, worktree or root, manifest)
+            _validate_children(workspace, root, manifest)
     return _report(
         _working_copy_summary(git, root, worktree), manifest, offline=offline
     )
@@ -131,9 +137,11 @@ def validate_parent(
     if not is_remote(normalized):
         # A git+ prefix explicitly opts into Git transport even for a path.
         try:
-            repo = _local_path(normalized, invocation_dir).as_uri()
+            root = _local_path(normalized, invocation_dir)
         except (OSError, RuntimeError, ValueError) as error:
             raise ScafResolveError(f"Cannot resolve {locator!r}: {error}") from error
+        require_parent_repository_root(root, GitClient().worktree_root(root))
+        repo = root.as_uri()
     with _validation_workspace() as workspace:
         parent = resolve_compose_parent(workspace, repo, None, invocation_dir).source
         manifest = load_manifest(parent.root, __version__)

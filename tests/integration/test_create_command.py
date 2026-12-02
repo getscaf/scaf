@@ -10,7 +10,7 @@ from shutil import which
 import pytest
 import yaml
 from support.copier_templates import create_copier_template
-from support.git_repositories import git
+from support.git_repositories import commit_files, git, init_repository
 from support.transaction_projects import load_project_state
 
 from scaf_cli import copier_compat
@@ -67,6 +67,43 @@ def test_create_composes_into_missing_nested_destination(parent, tmp_path, monke
     assert (destination / "name").read_text() == "proj"
     assert (destination / ".scaf/state.json").is_file()
     assert list(destination.parent.iterdir()) == [destination]
+
+
+@pytest.mark.parametrize(
+    "command", ["create", "preview", "validate", "offline", "git+path", "update"]
+)
+def test_compose_parent_must_be_git_root(
+    tmp_path, isolate_git_config, monkeypatch, capsys, command
+):
+    mono = init_repository(tmp_path / "mono")
+    source = create_copier_template(
+        mono / "tmpl",
+        {"_subdirectory": "template"},
+        {"scaf.yaml": "{}\n", "template/file": "parent"},
+    )
+    destination = tmp_path / "project"
+    create = ["create", str(source), str(destination), "--defaults"]
+    if command == "update":
+        assert main(create) == 0
+        monkeypatch.chdir(destination)
+        capsys.readouterr()
+
+    (source / ".git").rename(tmp_path / "original-git")
+    commit_files(mono, {}, "Track the template in a monorepo")
+    assert git(mono, "status", "--porcelain") == ""
+    assert_cli_error(
+        capsys,
+        {
+            "create": create,
+            "preview": ["preview", str(source), "--defaults"],
+            "validate": ["validate", str(source)],
+            "offline": ["validate", str(source), "--offline"],
+            "git+path": ["validate", f"git+{source}"],
+            "update": ["update"],
+        }[command],
+        "ScafResolveError",
+        f"Compose parent must be the root of its Git repository (inside {mono})",
+    )
 
 
 def test_online_validate_ignores_venv_symlink_and_create_uses_commit(parent, tmp_path):
