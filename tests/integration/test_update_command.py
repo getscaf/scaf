@@ -14,6 +14,7 @@ from support.copier_templates import create_copier_template
 from support.git_repositories import commit_files, create_tag, git
 from support.transaction_projects import load_project_state, snapshot
 
+from scaf_cli import transactions
 from scaf_cli.cli import main
 from scaf_cli.git_client import GitClient
 
@@ -110,6 +111,29 @@ def test_update_preserves_live_permissions_on_replacement(
         os.umask(old_umask)
     assert target.read_bytes() == b"new"
     assert stat.S_IMODE(target.stat().st_mode) == expected_mode
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [OSError("cannot start probe"), subprocess.CalledProcessError(1, [sys.executable])],
+    ids=["start", "exit"],
+)
+def test_update_reports_umask_probe_failure(tmp_path, monkeypatch, capsys, failure):
+    parent = make_parent(tmp_path / "parent")
+    project = create_project(parent, monkeypatch)
+    commit_files(parent, {"template/new-file": "new"}, "Add a managed file")
+    before = snapshot(project)
+
+    def fail_probe(_mode):
+        raise failure
+
+    monkeypatch.setattr(transactions, "creation_mode", fail_probe)
+    capsys.readouterr()
+    assert main(["update"]) == 2
+    error = capsys.readouterr().err
+    assert "ScafTransactionError:" in error and "umask" in error
+    assert "Traceback" not in error
+    assert snapshot(project) == before
 
 
 def test_update_touches_more_directories_than_open_file_limit(tmp_path, monkeypatch):

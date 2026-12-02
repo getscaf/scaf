@@ -6,6 +6,7 @@ from contextlib import closing, contextmanager
 from dataclasses import dataclass, replace
 from pathlib import Path
 from stat import S_IXUSR
+from subprocess import CalledProcessError
 
 from .atomic_fs import creation_mode
 from .errors import ScafTransactionError, ScafUpdateConflictError, ScafValidationError
@@ -52,12 +53,14 @@ def _replacement_mode(live: int, candidate: int) -> int:
 
 
 def _operations(
-    root: Directory, plan: ReconciliationPlan, previous: ProjectState
+    root: Directory,
+    plan: ReconciliationPlan,
+    previous: ProjectState,
+    allowed_mode: int,
 ) -> tuple[Operation, ...]:
     managed = {entry.path: entry for entry in previous.files}
     missing = set()
     files = []
-    new_file_mask = None
     mutations = sorted(
         (
             op
@@ -94,9 +97,7 @@ def _operations(
             if candidate is not None:
                 # Use the same live snapshot for the write mode and the backup.
                 if snapshot is None:
-                    if new_file_mask is None:
-                        new_file_mask = creation_mode(0o7777)
-                    mode = candidate.mode & new_file_mask
+                    mode = candidate.mode & allowed_mode
                 else:
                     mode = _replacement_mode(snapshot.mode, candidate.mode)
                 candidate = replace(candidate, mode=mode)
@@ -126,10 +127,14 @@ def prepare_transaction(
 ) -> PreparedTransaction:
     """Verify the plan and durably publish its journal before any live writes."""
     project = require_project_lock(project_root)
+    try:
+        allowed_mode = creation_mode(0o7777)
+    except (OSError, CalledProcessError, ValueError):
+        raise ScafTransactionError("Cannot read umask to prepare update.") from None
     location = project.metadata.path / "transactions"
     identifier = secrets.token_hex(8)
     previous = capture_live_state(project.metadata, previous_state)
-    operations = _operations(project.root, plan, previous_state)
+    operations = _operations(project.root, plan, previous_state, allowed_mode)
     # The installed mode can lack owner execute if the live file lacks owner
     # read permission, or the creation umask masks it. Track the installed bit.
     written_modes = {
@@ -150,7 +155,7 @@ def prepare_transaction(
         ),
     )
     journal = Journal(
-        identifier, operations, previous, candidate_state(result, previous)
+        identifier, operations, previous, candidate_state(result, previous, allowed_mode)
     )
     temporary = f".{identifier}.tmp"
     prepared = f"{identifier}.prepared"
