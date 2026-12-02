@@ -4,6 +4,7 @@ from tempfile import TemporaryDirectory
 from .candidate import (
     AnswerInputs,
     CandidateRequest,
+    ParentLocator,
     build_compose_candidate,
     resolve_compose_parent,
     resolve_composition,
@@ -40,7 +41,7 @@ def update_project(project_root: Path, vcs_ref: str | None) -> None:
         ):
             parent = resolve_compose_parent(
                 workspace,
-                parent_request["repo"],
+                ParentLocator.parse(parent_request["repo"]),
                 effective_ref,
                 project_root,
                 locked=_locked_source(previous.lock["parent"], repo=None),

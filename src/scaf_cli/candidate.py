@@ -1,5 +1,5 @@
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from copier import Worker
@@ -53,6 +53,38 @@ class FallbackRequest:
             defaults=self.defaults,
             unsafe=True,
         )
+
+
+@dataclass(frozen=True)
+class ParentLocator:
+    raw: str
+    local_path: str | None
+
+    @classmethod
+    def parse(cls, repo: str) -> "ParentLocator":
+        normalized = normalize_copier_git_locator(repo)
+        return cls(repo, None if is_remote(normalized) else normalized)
+
+    @property
+    def working_copy_path(self) -> str | None:
+        return None if self.raw.startswith("git+") else self.local_path
+
+    def resolve_git_source(
+        self,
+        workspace: ResolutionWorkspace,
+        git: GitClient,
+        ref: str | None,
+        base: Path,
+        *,
+        locked: LockedSource | None = None,
+    ) -> ResolvedSource:
+        if self.local_path is None:
+            return workspace.resolve(self.raw, ref, base, locked=locked)
+        # An explicit git+ path uses Git transport, not the working copy.
+        root = _local_parent_path(self.local_path, base)
+        require_parent_repository_root(root, git.worktree_root(root))
+        source = workspace.resolve(root.as_uri(), ref, base, locked=locked)
+        return replace(source, locator=f"git+{root}")
 
 
 @dataclass(frozen=True)
@@ -165,7 +197,7 @@ def _resolved_compose_parent(
 
 def resolve_compose_parent(
     workspace: ResolutionWorkspace,
-    repo: str,
+    locator: ParentLocator,
     ref: str | None,
     base: Path,
     *,
@@ -173,10 +205,9 @@ def resolve_compose_parent(
 ) -> ResolvedParent:
     """Resolve a Compose-only parent without preparing a single-template copy."""
     _contain_copier_clones(workspace)
-    locator = normalize_copier_git_locator(repo)
-    if not is_remote(locator):
-        root = _local_parent_path(locator, base)
-        git = GitClient(scratch_root=workspace.root)
+    git = GitClient(scratch_root=workspace.root)
+    if (path := locator.working_copy_path) is not None:
+        root = _local_parent_path(path, base)
         worktree = git.worktree_root(root)
         require_parent_repository_root(root, worktree)
         if worktree is not None:
@@ -191,8 +222,9 @@ def resolve_compose_parent(
             raise ScafValidationError(
                 "A Compose parent with a root scaf.yaml is required."
             )
-        repo = str(root)
-    source = workspace.resolve(repo, ref, base, require_clean=True, locked=locked)
+        source = workspace.resolve(str(root), ref, base, locked=locked)
+    else:
+        source = locator.resolve_git_source(workspace, git, ref, base, locked=locked)
     return _resolved_compose_parent(
         source, inspect_managed_path(source.root, "scaf.yaml").kind
     )
@@ -207,13 +239,13 @@ def resolve_dispatch(
 ) -> DispatchResult:
     """Dispatch from a stable tree, retaining the single local HEAD worker if needed."""
     _contain_copier_clones(workspace)
-    locator = normalize_copier_git_locator(parent_repo)
+    locator = ParentLocator.parse(parent_repo)
     local_root = None
     compose_snapshot = None
     git = GitClient(scratch_root=workspace.root)
 
-    if not is_remote(locator):
-        local_root = _local_parent_path(locator, invocation_dir)
+    if (path := locator.working_copy_path) is not None:
+        local_root = _local_parent_path(path, invocation_dir)
         parent_repo = str(local_root)
         worktree = git.worktree_root(local_root)
         if worktree != local_root:
@@ -251,13 +283,15 @@ def resolve_dispatch(
                 return worker
             compose_snapshot = snapshot
 
-    source = workspace.resolve(
-        parent_repo,
-        vcs_ref,
-        invocation_dir,
-        require_clean=False,
-        allow_sparse=True,
-    )
+        source = workspace.resolve(
+            parent_repo,
+            vcs_ref,
+            invocation_dir,
+            require_clean=False,
+            allow_sparse=True,
+        )
+    else:
+        source = locator.resolve_git_source(workspace, git, vcs_ref, invocation_dir)
     manifest = inspect_managed_path(source.root, "scaf.yaml")
     if local_root is not None and (
         compose_snapshot is not None or manifest.kind != "missing"

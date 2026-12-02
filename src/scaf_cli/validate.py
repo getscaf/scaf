@@ -4,6 +4,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from .candidate import (
+    ParentLocator,
     require_parent_config,
     require_parent_repository_root,
     resolve_child,
@@ -16,12 +17,7 @@ from .git_client import GitClient
 from .managed_paths import inspect_managed_path
 from .manifest import ComposeManifest, load_manifest
 from .reports import SourceSummary, ValidationReport, WorkingCopySummary
-from .sources import (
-    ResolutionWorkspace,
-    ResolvedSource,
-    is_remote,
-    normalize_copier_git_locator,
-)
+from .sources import ResolutionWorkspace, ResolvedSource
 from .version import __version__
 
 
@@ -125,25 +121,18 @@ def _validate_local_parent(
 def validate_parent(
     locator: str, offline: bool, invocation_dir: Path
 ) -> ValidationReport:
-    normalized = normalize_copier_git_locator(locator)
-    if not is_remote(normalized) and not locator.startswith("git+"):
-        return _validate_local_parent(locator, offline, invocation_dir)
+    parent_locator = ParentLocator.parse(locator)
+    if (path := parent_locator.working_copy_path) is not None:
+        return _validate_local_parent(path, offline, invocation_dir)
     if offline:
         raise ScafValidationError(
             f"--offline needs a local parent path, not {locator!r}."
         )
 
-    repo = locator
-    if not is_remote(normalized):
-        # A git+ prefix explicitly opts into Git transport even for a path.
-        try:
-            root = _local_path(normalized, invocation_dir)
-        except (OSError, RuntimeError, ValueError) as error:
-            raise ScafResolveError(f"Cannot resolve {locator!r}: {error}") from error
-        require_parent_repository_root(root, GitClient().worktree_root(root))
-        repo = root.as_uri()
     with _validation_workspace() as workspace:
-        parent = resolve_compose_parent(workspace, repo, None, invocation_dir).source
+        parent = resolve_compose_parent(
+            workspace, parent_locator, None, invocation_dir
+        ).source
         manifest = load_manifest(parent.root, __version__)
         validate_questions(parent, {})
         _validate_children(workspace, parent, manifest)

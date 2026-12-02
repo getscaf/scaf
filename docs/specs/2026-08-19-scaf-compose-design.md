@@ -193,6 +193,8 @@ Local path bases are explicit:
 - A relative dependency `repo` is resolved against the root of the resolved parent template containing `scaf.yaml`, never against the invocation directory or destination. The manifest preserves that normalized parent-relative locator so update can resolve it against the candidate parent root.
 - An absolute dependency `repo` is canonicalized and stored as an absolute path.
 
+A `git+` or `file://` parent locator is a Git URL, so it cannot use relative dependency paths.
+
 The lock records each source's resolved commit. Update resolves the stored parent path or the candidate parent's dependency path again; a missing path, non-Git directory, dirty working tree, or missing `HEAD` raises `ScafResolveError` without falling back to the previous lock. Non-Git local directories remain supported only by the existing single-template fallback.
 
 #### `ref`
@@ -995,7 +997,7 @@ Performs schema and static manifest validation.
 What it checks depends on the form of `<parent-repo-or-path>`:
 
 - **Local path:** Scaf validates the parent exactly as it is on disk, including uncommitted, staged, and untracked changes. It does not select a tag or branch, and the parent does not have to be a clean Git working tree or a Git repository. This is the template author's check before committing. A relative child repository path resolves against the parent folder containing `scaf.yaml`.
-- **Remote Git URL:** Scaf resolves the parent the way `scaf create` does with no `--vcs-ref`: the highest non-prerelease PEP 440-valid tag, or `HEAD` when there is none. This is the check of what users get.
+- **Remote Git URL** (including `git+` and `file://` locators): Scaf resolves the parent the way `scaf create` does with no `--vcs-ref`: the highest non-prerelease PEP 440-valid tag, or `HEAD` when there is none. This is the check of what users get.
 
 The report states what was checked: the local path and, when the parent is in a Git repository, its `HEAD` commit and whether the tree has uncommitted changes; or, for a remote URL, the selected ref and commit.
 

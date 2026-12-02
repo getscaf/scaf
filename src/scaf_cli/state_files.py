@@ -142,9 +142,9 @@ def _manifest_snapshot(
     return snapshot
 
 
-def _source_lock(source: ResolvedSource) -> dict:
+def _source_lock(source: ResolvedSource, *, repo: str | None = None) -> dict:
     return {
-        "repo": source.resolved_locator,
+        "repo": source.resolved_locator if repo is None else repo,
         "requested_ref": source.requested_ref,
         "selector_kind": source.selector_kind,
         "selected_ref": source.selected_ref,
@@ -182,7 +182,10 @@ def build_project_state(
         manifest=_manifest_snapshot(manifest, parent, children, classifications),
         lock={
             "schema_version": _SCHEMA_VERSION,
-            "parent": _source_lock(parent),
+            "parent": _source_lock(
+                parent,
+                repo=parent.locator if parent.locator.startswith("git+") else None,
+            ),
             "children": {
                 name: _source_lock(source) for name, source in sorted(children.items())
             },

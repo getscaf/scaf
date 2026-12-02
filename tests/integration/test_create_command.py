@@ -742,6 +742,7 @@ def test_candidate_analysis_and_assembly_do_not_touch_destination(parent, tmp_pa
     from scaf_cli.candidate import (
         AnswerInputs,
         CandidateRequest,
+        ParentLocator,
         build_compose_candidate,
         resolve_compose_parent,
         resolve_composition,
@@ -766,7 +767,9 @@ def test_candidate_analysis_and_assembly_do_not_touch_destination(parent, tmp_pa
     )
     destination = tmp_path / "output"
     with ResolutionWorkspace(tmp_path / "sources") as workspace:
-        resolved = resolve_compose_parent(workspace, str(repo), None, tmp_path)
+        resolved = resolve_compose_parent(
+            workspace, ParentLocator.parse(str(repo)), None, tmp_path
+        )
         analysis = resolve_composition(
             CandidateRequest(
                 workspace,
@@ -790,7 +793,7 @@ def test_candidate_analysis_and_assembly_do_not_touch_destination(parent, tmp_pa
 
 
 def test_compose_parent_resolver_rejects_non_git_single_template(tmp_path):
-    from scaf_cli.candidate import resolve_compose_parent
+    from scaf_cli.candidate import ParentLocator, resolve_compose_parent
     from scaf_cli.errors import ScafValidationError
     from scaf_cli.sources import ResolutionWorkspace
 
@@ -798,7 +801,9 @@ def test_compose_parent_resolver_rejects_non_git_single_template(tmp_path):
     source.mkdir()
     with ResolutionWorkspace(tmp_path / "sources") as workspace:
         with pytest.raises(ScafValidationError, match="Compose parent.*scaf.yaml"):
-            resolve_compose_parent(workspace, str(source), None, tmp_path)
+            resolve_compose_parent(
+                workspace, ParentLocator.parse(str(source)), None, tmp_path
+            )
 
 
 @pytest.mark.parametrize(
@@ -918,6 +923,7 @@ def test_direct_composition_clone_failure_leaves_no_temporary_checkout(
     from scaf_cli.candidate import (
         AnswerInputs,
         CandidateRequest,
+        ParentLocator,
         resolve_compose_parent,
         resolve_composition,
     )
@@ -936,7 +942,9 @@ def test_direct_composition_clone_failure_leaves_no_temporary_checkout(
     assert not git(repo, "status", "--porcelain")
     workspace_root = tmp_path / "workspace"
     with ResolutionWorkspace(workspace_root) as workspace:
-        resolved = resolve_compose_parent(workspace, str(repo), None, tmp_path)
+        resolved = resolve_compose_parent(
+            workspace, ParentLocator.parse(str(repo)), None, tmp_path
+        )
         with pytest.raises(ScafResolveError, match="Cannot snapshot template"):
             resolve_composition(
                 CandidateRequest(

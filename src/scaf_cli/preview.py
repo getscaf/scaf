@@ -5,6 +5,7 @@ from tempfile import TemporaryDirectory
 from .candidate import (
     AnswerInputs,
     CandidateRequest,
+    ParentLocator,
     resolve_compose_parent,
     resolve_composition,
 )
@@ -38,7 +39,10 @@ def preview_parent(options: PreviewOptions, invocation_dir: Path) -> PreviewRepo
         ResolutionWorkspace(Path(scratch)) as workspace,
     ):
         parent = resolve_compose_parent(
-            workspace, options.parent_repo, options.vcs_ref, invocation_dir
+            workspace,
+            ParentLocator.parse(options.parent_repo),
+            options.vcs_ref,
+            invocation_dir,
         )
         analysis = resolve_composition(
             CandidateRequest(workspace, parent, inputs, folder_name="scaf-preview")
