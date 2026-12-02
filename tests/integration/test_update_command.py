@@ -53,6 +53,55 @@ def create_project(parent, monkeypatch, *options):
     return project
 
 
+def test_yaml_answer_scalar_keys_round_trip_through_create_and_update(
+    tmp_path, monkeypatch
+):
+    child = create_copier_template(
+        tmp_path / "child",
+        {"settings": {"type": "yaml"}},
+        {"child.txt.jinja": "{{ settings[200] }}"},
+    )
+    config = {"settings": {"type": "yaml", "default": {200: "ok"}}}
+    parent = make_parent(
+        tmp_path / "parent",
+        files={"parent.txt.jinja": "create: {{ settings[200] }}"},
+        config=config,
+        manifest={
+            "dependencies": [
+                {
+                    "name": "child",
+                    "repo": str(child),
+                    "answers": {"settings": "{{ settings }}"},
+                }
+            ]
+        },
+    )
+    project = create_project(parent, monkeypatch)
+    assert (project / "parent.txt").read_text() == "create: ok"
+    assert (project / "child.txt").read_text() == "ok"
+    assert load_project_state(project).answers == {
+        "parent": {"settings": {200: "ok"}},
+        "child": {"settings": {200: "ok"}},
+    }
+
+    config["settings"]["default"] = {200: "new default"}
+    commit_files(
+        parent,
+        {
+            "copier.yaml": yaml.safe_dump({"_subdirectory": "template", **config}),
+            "template/parent.txt.jinja": "update: {{ settings[200] }}",
+        },
+        "Change the YAML default and parent output",
+    )
+    assert main(["update"]) == 0
+    assert (project / "parent.txt").read_text() == "update: ok"
+    assert (project / "child.txt").read_text() == "ok"
+    assert load_project_state(project).answers == {
+        "parent": {"settings": {200: "ok"}},
+        "child": {"settings": {200: "ok"}},
+    }
+
+
 def test_update_after_checkout_with_different_umask(tmp_path, monkeypatch, capsys):
     parent = make_parent(tmp_path / "parent", files={"file": "old", "other": "same"})
     old_umask = os.umask(0o002)

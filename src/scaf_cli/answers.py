@@ -1,4 +1,5 @@
 from collections.abc import Iterator, Mapping
+from datetime import date, datetime
 
 from jinja2 import Environment, TemplateError, Undefined, meta, nodes
 
@@ -148,9 +149,21 @@ def storable_value(label: str, value: object) -> object:
     if isinstance(value, Mapping):
         items = {}
         for key, item in value.items():
-            if not isinstance(key, str):
-                raise ScafAnswerError(f"{label} has a non-string key.")
-            items[str(key)] = storable_value(label, item)
+            if isinstance(key, str):
+                key = str(key)
+            elif key is not None and type(key) not in (
+                bool,
+                int,
+                float,
+                bytes,
+                date,
+                datetime,
+            ):
+                # SafeDumper represents these built-in scalar types without custom tags.
+                raise ScafAnswerError(
+                    f"{label} has a key that cannot be stored as a YAML scalar."
+                )
+            items[key] = storable_value(label, item)
         return items
     if isinstance(value, (list, tuple, range, Iterator)):
         return [storable_value(label, item) for item in value]
@@ -162,8 +175,10 @@ def storable_value(label: str, value: object) -> object:
 def storable_answers(
     answers: Mapping[str, object], secret: frozenset[str]
 ) -> dict[str, object]:
+    if any(not isinstance(name, str) for name in answers):
+        raise ScafAnswerError("Answer names must be strings.")
     return {
-        name: storable_value(f"Answer {name!r}", value)
+        str(name): storable_value(f"Answer {name!r}", value)
         for name, value in answers.items()
         if name not in secret
     }
