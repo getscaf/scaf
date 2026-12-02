@@ -104,6 +104,36 @@ def test_create_does_not_follow_symlink_inserted_at_missing_parent(
     assert list(outside.iterdir()) == []
 
 
+@pytest.mark.parametrize("replace", [False, True], ids=["owned", "replaced"])
+def test_staging_open_failure_cleans_up_only_owned_entry(
+    tmp_path, monkeypatch, replace
+):
+    destination = tmp_path / "project"
+    original = tmp_path / "original"
+    open_directory = os.open
+
+    def fail_open(path, flags, *, dir_fd=None):
+        if dir_fd is not None and str(path).startswith(".project.scaf-"):
+            if replace:
+                entry = tmp_path / path
+                entry.rename(original)
+                entry.mkdir()
+                (entry / "keep").write_text("replacement")
+            raise PermissionError(errno.EACCES, os.strerror(errno.EACCES))
+        return open_directory(path, flags, dir_fd=dir_fd)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "open", fail_open)
+        with pytest.raises(ScafTransactionError, match=r"\.project\.scaf-"):
+            staging.stage_create(destination, _render)
+    assert not destination.exists()
+    if replace:
+        (leftover,) = tmp_path.glob(".project.scaf-*")
+        assert (leftover / "keep").read_text() == "replacement"
+    else:
+        assert list(tmp_path.iterdir()) == []
+
+
 def test_render_error_preserves_original_error_and_removes_staging(tmp_path):
     destination = tmp_path / "project"
     error = ScafTemplateError("render failed")

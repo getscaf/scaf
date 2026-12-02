@@ -69,6 +69,24 @@ def test_create_composes_into_missing_nested_destination(parent, tmp_path, monke
     assert list(destination.parent.iterdir()) == [destination]
 
 
+@pytest.mark.skipif(os.geteuid() == 0, reason="root can write to mode 0500 directories")
+def test_create_reports_unwritable_staging_parent(parent, tmp_path, capsys):
+    source = parent()
+    target = tmp_path / "unwritable"
+    target.mkdir(mode=0o500)
+    destination = target / "project"
+    try:
+        assert_cli_error(
+            capsys,
+            ["create", str(source), str(destination), "--defaults"],
+            "ScafTransactionError",
+            str(target / ".project.scaf-"),
+        )
+        assert list(target.iterdir()) == []
+    finally:
+        target.chmod(0o700)
+
+
 @pytest.mark.parametrize(
     "command", ["create", "preview", "validate", "offline", "git+path", "update"]
 )

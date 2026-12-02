@@ -15,6 +15,7 @@ from .managed_paths import (
     remove_verified_directory,
     require_safe_ancestors,
     require_same_directory,
+    rmdir_verified,
 )
 from .state_files import ProjectState, managed_state_path, write_project_state
 
@@ -136,39 +137,52 @@ def stage_create(destination: Path, render: Callable[[Path], None]) -> None:
     with _open_destination_parent(destination.parent) as (parent, parent_fd):
         if _entry_exists(destination.name, parent_fd):
             raise ScafValidationError(f"Destination '{destination}' already exists.")
-        while True:
-            name = f".{destination.name}.scaf-{secrets.token_urlsafe(6)}"
-            try:
-                os.mkdir(name, 0o700, dir_fd=parent_fd)
-            except FileExistsError:
-                continue
-            break
-        # The brief mkdir-to-open window is accepted: protection against a
-        # same-user adversary racing entries inside the pinned parent is out of scope.
-        staging_fd = os.open(name, DIRECTORY_FLAGS, dir_fd=parent_fd)
+        expected = staging_fd = None
+        ready = False
         try:
-            # Keep the inode alive so replacing the directory cannot recycle its identity.
-            expected = os.fstat(staging_fd)
-            staging_root = parent / name
             try:
-                render(staging_root)
+                while True:
+                    name = f".{destination.name}.scaf-{secrets.token_urlsafe(6)}"
+                    staging_root = parent / name
+                    try:
+                        os.mkdir(name, 0o700, dir_fd=parent_fd)
+                    except FileExistsError:
+                        continue
+                    break
+                # A same-user race between mkdir and this stat is out of scope.
+                expected = os.stat(name, dir_fd=parent_fd, follow_symlinks=False)
+                staging_fd = os.open(name, DIRECTORY_FLAGS, dir_fd=parent_fd)
+                # Keep the verified inode alive throughout rendering and cleanup.
+                require_same_directory(expected, os.fstat(staging_fd), name)
+            except OSError as error:
+                raise ScafTransactionError(
+                    f"Cannot allocate staging directory '{staging_root}' for '{destination}': {error}"
+                ) from error
+            ready = True
+            render(staging_root)
+            try:
+                mode = creation_mode(0o777)
+                _verify_render_paths(staging_root, destination, parent_fd, expected)
+                os.fchmod(staging_fd, mode)
+            except (OSError, CalledProcessError, ValueError):
+                raise ScafTransactionError(
+                    f"Cannot set permissions on staged project {str(staging_root)!r}."
+                ) from None
+            commit_create(staging_root, destination, parent_fd=parent_fd)
+        except BaseException as error:
+            if expected is not None:
                 try:
-                    mode = creation_mode(0o777)
-                    _verify_render_paths(staging_root, destination, parent_fd, expected)
-                    os.fchmod(staging_fd, mode)
-                except (OSError, CalledProcessError, ValueError):
-                    raise ScafTransactionError(
-                        f"Cannot set permissions on staged project {str(staging_root)!r}."
-                    ) from None
-                commit_create(staging_root, destination, parent_fd=parent_fd)
-            except BaseException as error:
-                try:
-                    remove_verified_directory(name, parent_fd, expected, staging_fd)
+                    if ready:
+                        remove_verified_directory(name, parent_fd, expected, staging_fd)
+                    else:
+                        # Nothing was rendered; remove only the verified empty entry.
+                        rmdir_verified(name, parent_fd, expected)
                 except (OSError, RecursionError) as cleanup_error:
                     note = f"Cannot remove staging directory '{staging_root}': {cleanup_error}"
                     if not hasattr(error, "add_note"):  # Python 3.10
                         raise error from ScafTransactionError(note)
                     error.add_note(note)
-                raise
+            raise
         finally:
-            os.close(staging_fd)
+            if staging_fd is not None:
+                os.close(staging_fd)
