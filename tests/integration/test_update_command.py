@@ -87,7 +87,12 @@ def test_update_after_checkout_with_different_umask(tmp_path, monkeypatch, capsy
 
 @pytest.mark.parametrize(
     ("live_mode", "candidate_executable", "expected_mode"),
-    [(0o600, False, 0o600), (0o600, True, 0o700), (0o700, False, 0o600)],
+    [
+        (0o600, False, 0o600),
+        (0o600, True, 0o700),
+        (0o640, True, 0o750),
+        (0o700, False, 0o600),
+    ],
 )
 def test_update_preserves_live_permissions_on_replacement(
     tmp_path, monkeypatch, live_mode, candidate_executable, expected_mode

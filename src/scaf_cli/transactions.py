@@ -155,7 +155,10 @@ def prepare_transaction(
         ),
     )
     journal = Journal(
-        identifier, operations, previous, candidate_state(result, previous, allowed_mode)
+        identifier,
+        operations,
+        previous,
+        candidate_state(result, previous, allowed_mode),
     )
     temporary = f".{identifier}.tmp"
     prepared = f"{identifier}.prepared"

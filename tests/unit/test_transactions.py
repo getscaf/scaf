@@ -16,13 +16,15 @@ from support.transaction_projects import (
     state,
 )
 
-from scaf_cli import transaction_fs
+from scaf_cli import transaction_fs, transactions
 from scaf_cli.errors import ScafTransactionError, ScafUpdateConflictError
 from scaf_cli.project_lock import project_lock
 from scaf_cli.reconciliation import (
+    FileSnapshot,
     KeepOperation,
     ReconciliationPlan,
     StateOnlyOperation,
+    WriteOperation,
 )
 from scaf_cli.recovery import recover_transactions
 from scaf_cli.state_files import write_project_state
@@ -147,6 +149,27 @@ def test_commit_changes_managed_files_and_state_preserving_lock(tmp_path, projec
     assert not (tmp_path / "old.txt").exists()
     assert load_project_state(tmp_path) == plan.result_state
     assert journals(tmp_path) == []
+
+
+def test_commit_records_installed_executable_bit_for_new_file(tmp_path, monkeypatch):
+    previous = state("old")
+    write_project_state(tmp_path, previous)
+    result = state("new", managed("script", b"new script", 0o755))
+    plan = ReconciliationPlan(
+        (WriteOperation("script", FileSnapshot(b"new script", 0o755)),), result
+    )
+    monkeypatch.setattr(
+        transactions, "creation_mode", lambda mode: mode & ~stat.S_IXUSR
+    )
+
+    with project_lock(tmp_path):
+        commit_transaction(prepare_transaction(tmp_path, plan, previous))
+
+    assert not (tmp_path / "script").stat().st_mode & stat.S_IXUSR
+    (entry,) = json.loads((tmp_path / ".scaf/state.json").read_bytes())["files"]
+    assert entry["path"] == "script"
+    assert entry["mode"] == 0o644
+    assert entry["executable"] is False
 
 
 def test_noop_file_decisions_are_only_persisted_in_result_state(tmp_path, project):
