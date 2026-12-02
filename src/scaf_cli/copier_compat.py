@@ -171,14 +171,13 @@ def _load_confined_config(config_path: Path, quiet: bool = False) -> dict:
 def _validate_checkout(checkout: Path, source_paths: tuple[str, ...] | None) -> None:
     # A working copy can contain ignored files. Only visit Git's paths and
     # their ancestors; an ancestor may itself have become a symlink.
-    selected: dict[Path, set[Path]] = {}
+    selected: dict[Path, set[str]] = {}
     if source_paths is not None:
         for path in source_paths:
             directory = checkout
             for part in Path(path).parts:
-                entry = directory / part
-                selected.setdefault(directory, set()).add(entry)
-                directory = entry
+                selected.setdefault(directory, set()).add(part)
+                directory /= part
 
     ancestors: set[Path] = set()
     visited: set[Path] = set()
@@ -188,7 +187,9 @@ def _validate_checkout(checkout: Path, source_paths: tuple[str, ...] | None) -> 
             return
         ancestors.add(real_directory)
         entries = (
-            directory.iterdir() if source_paths is None else selected.get(directory, ())
+            directory.iterdir()
+            if source_paths is None
+            else (directory / name for name in selected.get(real_directory, ()))
         )
         for entry in sorted(entries):
             path = entry.relative_to(checkout).as_posix()
@@ -217,9 +218,8 @@ def _validate_checkout(checkout: Path, source_paths: tuple[str, ...] | None) -> 
                     raise ScafValidationError(
                         f"Unsafe source directory cycle at '{path}'."
                     )
-                # Git records working-copy symlinks themselves, not their contents.
-                if source_paths is None or not symlink:
-                    visit(entry, resolved)
+                # A symlink edge uses the Git-selected entries of its confined target.
+                visit(entry, resolved)
             elif not stat.S_ISREG(mode):
                 raise ScafValidationError(f"Invalid non-regular source path '{path}'.")
 

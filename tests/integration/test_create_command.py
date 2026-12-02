@@ -138,6 +138,38 @@ def test_online_validate_ignores_venv_symlink_and_create_uses_commit(parent, tmp
     assert not (destination / ".venv").exists()
 
 
+def test_online_validate_rejects_directory_symlink_cycle_by_path_and_url(
+    parent, capsys
+):
+    source = parent(files={"template/a/marker": "a", "template/b/marker": "b"})
+    (source / "template/a/to-b").symlink_to("../b", target_is_directory=True)
+    (source / "template/b/to-a").symlink_to("../a", target_is_directory=True)
+    commit_files(source, {}, "Add confined directory symlink cycle")
+    assert git(source, "status", "--porcelain") == ""
+
+    for locator in (source.as_uri(), str(source)):
+        assert_cli_error(
+            capsys,
+            ["validate", locator],
+            "ScafValidationError",
+            "Unsafe source directory cycle",
+        )
+
+
+def test_online_validate_skips_ignored_entries_under_symlink_target(parent, tmp_path):
+    source = parent(
+        files={".gitignore": "ignored/\n", "template/z-target/marker": "data"}
+    )
+    (source / "template/a-alias").symlink_to("z-target", target_is_directory=True)
+    commit_files(source, {}, "Add a confined directory symlink")
+    ignored = source / "template/z-target/ignored"
+    ignored.mkdir()
+    (ignored / "outside").symlink_to(tmp_path, target_is_directory=True)
+    assert git(source, "status", "--porcelain") == ""
+
+    assert main(["validate", str(source)]) == 0
+
+
 def test_online_validate_rejects_committed_escaping_source_symlink(
     parent, tmp_path, capsys
 ):
