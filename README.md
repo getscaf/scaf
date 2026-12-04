@@ -96,8 +96,10 @@ not create Compose state.
 template fallback enable Copier's trusted mode: template extensions execute
 with your permissions, and tasks are not sandboxed. Online `validate` can load
 extensions. Only `create` runs parent tasks, and Compose never runs child tasks.
-In single-template mode, Copier's native task progress can print rendered
-arguments, so do not pass secrets as task arguments.
+Task output goes straight to your terminal unfiltered, and a failing shell can
+echo the rendered command. In single-template mode, Copier's native task
+progress also prints rendered arguments. Do not put secret answers in task
+commands or arguments; pass them through files or environment variables.
 
 Exclusive Compose create requires a local filesystem that supports no-replace
 `rename` of directories. If interrupted, it can leave a sibling directory named
