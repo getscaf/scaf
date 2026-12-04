@@ -20,7 +20,7 @@ Before installing, ensure these dependencies are available:
 - curl >= 7.8.0
 - make >= 3.8
 - Python 3 >= 3.10
-- Docker >= 19.0
+- Docker >= 19.0 (must be running for templates that use Docker)
 - Git >= 2.30
 - rsync >= 3.2.0
 
@@ -91,6 +91,11 @@ If there is no manifest, `create` uses trusted Copier directly at the
 requested destination. That fallback supports local non-Git templates, bare Git
 repositories, and Git bundles. It retains Copier's native answers file and does
 not create Compose state.
+
+For templates that use Docker, such as the Six Feet Up Full Stack Template,
+start Docker Desktop or your Docker-compatible runtime before creating a project.
+See [Docker troubleshooting](#docker-is-unavailable-during-project-creation)
+if Docker is unavailable.
 
 **Only use templates you trust.** Compose graph rendering and the single-
 template fallback enable Copier's trusted mode: template extensions execute
@@ -177,6 +182,30 @@ must still have clean working trees.
   file whose contents exactly match a pre-uv release launcher. Scaf leaves
   symlinks, customized launchers, and other files in place and reports the path.
 
+## Troubleshooting
+
+### Docker is unavailable during project creation
+
+If setup reports that Docker is required or its daemon is not reachable:
+
+- Install Docker if the `docker` command is missing.
+- On macOS, start Docker Desktop or your Docker-compatible runtime and wait
+  until it is ready.
+- On Linux with systemd and a system-managed Docker Engine installation, run
+  `sudo systemctl start docker`.
+- If Docker is already running, use `docker context ls` to check the selected
+  daemon and check `DOCKER_HOST` / `DOCKER_CONTEXT` for overrides. See the
+  [Docker context documentation](https://docs.docker.com/engine/manage-resources/contexts/).
+
+Run `docker info` in the same terminal you use for `scaf` and retry once it
+succeeds. See Docker's [daemon troubleshooting guide](https://docs.docker.com/engine/daemon/troubleshoot/)
+for further help.
+
 ## Contributing
+
+When working on this repository, use the committed `.envrc` file. Run
+`direnv allow` to load the environment. For personal overrides, create
+`.envrc.local`. Git ignores this file, and direnv loads it after the shared
+configuration.
 
 Please see [CONTRIBUTING.md](CONTRIBUTING.md) for details on how to contribute.
