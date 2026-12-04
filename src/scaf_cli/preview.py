@@ -1,0 +1,60 @@
+from dataclasses import dataclass
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+from .candidate import (
+    AnswerInputs,
+    CandidateRequest,
+    ParentLocator,
+    resolve_compose_parent,
+    resolve_composition,
+)
+from .create import load_create_answers
+from .reports import PreviewReport, SourceSummary
+from .sources import ResolutionWorkspace, ResolvedSource
+
+
+@dataclass(frozen=True)
+class PreviewOptions:
+    parent_repo: str
+    vcs_ref: str | None
+    answers_file: Path | None
+    defaults: bool
+
+
+def _summarize(source: ResolvedSource, locator: str) -> SourceSummary:
+    return SourceSummary(
+        locator, source.requested_ref, source.selected_ref, source.commit
+    )
+
+
+def preview_parent(options: PreviewOptions, invocation_dir: Path) -> PreviewReport:
+    answers_file = (
+        None if options.answers_file is None else invocation_dir / options.answers_file
+    )
+    data = load_create_answers(answers_file, injected={})
+    inputs = AnswerInputs(data, options.defaults, not options.defaults, False)
+    with (
+        TemporaryDirectory(prefix="scaf-preview-") as scratch,
+        ResolutionWorkspace(Path(scratch)) as workspace,
+    ):
+        parent = resolve_compose_parent(
+            workspace,
+            ParentLocator.parse(options.parent_repo),
+            options.vcs_ref,
+            invocation_dir,
+        )
+        analysis = resolve_composition(
+            CandidateRequest(workspace, parent, inputs, folder_name="scaf-preview")
+        )
+        return PreviewReport(
+            _summarize(analysis.parent, options.parent_repo),
+            tuple(
+                _summarize(child.source, spec.repo)
+                for spec, child in zip(
+                    analysis.manifest.dependencies, analysis.children, strict=True
+                )
+            ),
+            analysis.classifications,
+            analysis.ownership,
+        )
