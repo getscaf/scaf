@@ -35,14 +35,18 @@ def yaml_error_position(error: Exception) -> str:
     return ""
 
 
-def check_yaml_cycles(value: object, active: set[int], seen: set[int]) -> None:
+class _RecursiveYamlAlias(ValueError):
+    pass
+
+
+def _check_yaml_cycles(value: object, active: set[int], seen: set[int]) -> None:
     if not isinstance(value, (dict, list, tuple, set)) or id(value) in seen:
         return
     if id(value) in active:
-        raise ValueError("Recursive YAML alias")
+        raise _RecursiveYamlAlias("Recursive YAML alias")
     active.add(id(value))
     for child in value.values() if isinstance(value, dict) else value:
-        check_yaml_cycles(child, active, seen)
+        _check_yaml_cycles(child, active, seen)
     active.remove(id(value))
     seen.add(id(value))
 
@@ -82,6 +86,13 @@ class ManifestLoader(yaml.SafeLoader):
                     )
                 seen.add(entry)
         super().flatten_mapping(node)
+
+
+def load_strict_yaml(text: str) -> object:
+    # ManifestLoader subclasses SafeLoader and adds no unsafe constructors.
+    decoded = yaml.load(text, Loader=ManifestLoader)  # nosec B506
+    _check_yaml_cycles(decoded, set(), set())
+    return decoded
 
 
 @dataclass(frozen=True)
@@ -238,10 +249,11 @@ def parse_manifest(
     text: str, current_version: str, *, location: Path | str = "scaf.yaml"
 ) -> ComposeManifest:
     try:
-        # ManifestLoader subclasses SafeLoader and adds no unsafe constructors.
-        decoded = yaml.load(text, Loader=ManifestLoader)  # nosec B506
+        decoded = load_strict_yaml(text)
     except RecursionError as error:
         raise ScafValidationError(f"{location}: YAML nesting is too deep") from error
+    except _RecursiveYamlAlias as error:
+        raise ScafValidationError(f"{location}: Recursive YAML alias") from error
     except (yaml.YAMLError, ValueError, OverflowError) as error:
         detail = (
             "Duplicate YAML key"

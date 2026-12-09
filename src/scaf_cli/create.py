@@ -6,7 +6,6 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-import yaml
 from copier import Worker
 
 from . import parent_tasks, staging
@@ -22,7 +21,7 @@ from .candidate import (
 )
 from .copier_compat import Copier81Compatibility
 from .errors import ScafAnswerError, ScafTemplateError, ScafValidationError
-from .manifest import ManifestLoader, check_yaml_cycles, yaml_error_position
+from .manifest import load_strict_yaml, yaml_error_position
 from .sources import ResolutionWorkspace
 from .state_files import yaml_values_equal
 
@@ -44,8 +43,7 @@ def load_create_answers(
     if path is not None:
         try:
             text = path.read_text(encoding="utf-8")
-            loaded = yaml.load(text, Loader=ManifestLoader)  # nosec B506
-            check_yaml_cycles(loaded, set(), set())
+            loaded = load_strict_yaml(text)
         except Exception as error:
             # Parser diagnostics (including mark/problem text) may quote input.
             location = f"{path}{yaml_error_position(error)}"

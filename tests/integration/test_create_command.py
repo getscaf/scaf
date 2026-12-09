@@ -69,6 +69,33 @@ def test_create_composes_into_missing_nested_destination(parent, tmp_path, monke
     assert list(destination.parent.iterdir()) == [destination]
 
 
+@pytest.mark.parametrize("command", ["validate", "offline", "create"])
+def test_recursive_manifest_alias_is_rejected_without_publication(
+    parent, tmp_path, capsys, command
+):
+    create_copier_template(
+        tmp_path / "child", {"value": {"type": "yaml", "when": False}}
+    )
+    source = parent(
+        files={
+            "scaf.yaml": "dependencies:\n"
+            "  - name: child\n"
+            "    repo: ../child\n"
+            "    answers:\n"
+            "      value: &loop [*loop]\n"
+        }
+    )
+    destination = tmp_path / "project"
+    args = {
+        "validate": ["validate", str(source)],
+        "offline": ["validate", str(source), "--offline"],
+        "create": ["create", str(source), str(destination), "--defaults"],
+    }[command]
+    assert_cli_error(capsys, args, "ScafValidationError", "Recursive YAML alias")
+    assert not destination.exists()
+    assert not list(tmp_path.glob(".project.scaf-*"))
+
+
 def test_create_loads_confined_parent_config_only_once(
     parent, tmp_path, copier_config_loads
 ):

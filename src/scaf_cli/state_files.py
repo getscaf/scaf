@@ -16,9 +16,8 @@ from .managed_paths import normalized_file_mode
 from .manifest import (
     ComposeManifest,
     ConcatRule,
-    ManifestLoader,
     PreferRule,
-    check_yaml_cycles,
+    load_strict_yaml,
     parse_manifest,
     yaml_error_position,
 )
@@ -242,9 +241,7 @@ def _load_mapping(
         if name.endswith(".json"):
             data = json.loads(text)
         else:
-            # Same strict SafeLoader as scaf.yaml; no unsafe constructors.
-            data = yaml.load(text, Loader=ManifestLoader)  # nosec B506
-            check_yaml_cycles(data, set(), set())
+            data = load_strict_yaml(text)
     except (yaml.YAMLError, ValueError, OverflowError, RecursionError) as error:
         raise ScafValidationError(f"Invalid .scaf/{name}: {error}") from error
     if not isinstance(data, dict) or not all(isinstance(key, str) for key in data):
