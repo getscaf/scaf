@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
 
-from .errors import ScafTransactionError, ScafValidationError
+from .errors import CleanupNote, ScafTransactionError, ScafValidationError
 from .paths import normalize_relative_path
 
 DIRECTORY_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
@@ -89,19 +89,49 @@ def rmdir_verified(
     (rmdir or os.rmdir)(name, dir_fd=parent_fd)
 
 
+def _owner_cleanup_mode(directory: os.stat_result) -> int | None:
+    mode = stat.S_IMODE(directory.st_mode)
+    accessible = mode | stat.S_IRWXU
+    if accessible != mode and directory.st_uid == os.geteuid():
+        return accessible
+    return None
+
+
+def _open_cleanup_child(
+    parent_fd: int, name: str, entry: os.stat_result, *, repair: bool
+) -> int:
+    try:
+        return os.open(name, DIRECTORY_FLAGS, dir_fd=parent_fd)
+    except PermissionError:
+        # Without O_PATH, do not risk chmod by name on a replacement entry.
+        if not (repair and sys.platform == "linux" and hasattr(os, "O_PATH")):
+            raise
+        if entry.st_uid != os.geteuid():
+            raise
+        identity_fd = os.open(name, PARENT_FLAGS, dir_fd=parent_fd)
+        try:
+            directory = os.fstat(identity_fd)
+            require_same_directory(entry, directory, name)
+            mode = _owner_cleanup_mode(directory)
+            if mode is None:
+                raise
+            # fchmod cannot act on O_PATH descriptors. This kernel fd reference
+            # targets the pinned inode, not any path or symlink from the template.
+            os.chmod(f"/proc/self/fd/{identity_fd}", mode)
+            return os.open(".", DIRECTORY_FLAGS, dir_fd=identity_fd)
+        finally:
+            os.close(identity_fd)
+
+
 def _remove_contents(fd: int, *, repair: bool = False) -> None:
-    if repair:
-        directory = os.fstat(fd)
-        mode = stat.S_IMODE(directory.st_mode)
-        accessible = mode | stat.S_IRUSR | stat.S_IWUSR | stat.S_IXUSR
-        if accessible != mode and directory.st_uid == os.geteuid():
-            os.fchmod(fd, accessible)
+    if repair and (mode := _owner_cleanup_mode(os.fstat(fd))) is not None:
+        os.fchmod(fd, mode)
     for name in os.listdir(fd):
         entry = os.stat(name, dir_fd=fd, follow_symlinks=False)
         if not stat.S_ISDIR(entry.st_mode):
             os.unlink(name, dir_fd=fd)
             continue
-        child_fd = os.open(name, DIRECTORY_FLAGS, dir_fd=fd)
+        child_fd = _open_cleanup_child(fd, name, entry, repair=repair)
         try:
             require_same_directory(entry, os.fstat(child_fd), name)
             _remove_contents(child_fd, repair=repair)
@@ -171,10 +201,17 @@ def owned_directory(
                             name, parent_fd, expected, verified_fd
                         )
                 except (OSError, RecursionError) as cleanup_error:
-                    note = f"Cannot remove {label}: {cleanup_error}"
-                    if not hasattr(error, "add_note"):  # Python 3.10
-                        raise error from ScafTransactionError(note)
-                    error.add_note(note)
+                    # Entry names may come from rendered values. Report only the
+                    # staging/destination path and the OS error description.
+                    detail = (
+                        getattr(cleanup_error, "strerror", None)
+                        or type(cleanup_error).__name__
+                    )
+                    note = CleanupNote(f"Cannot remove {label}: {detail}")
+                    if hasattr(error, "add_note"):
+                        error.add_note(note)
+                    else:  # Python 3.10, read explicitly at the CLI boundary.
+                        error.__notes__ = [note]
             raise
 
 

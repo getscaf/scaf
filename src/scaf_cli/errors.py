@@ -1,3 +1,7 @@
+class CleanupNote(str):
+    """A Scaf cleanup diagnostic safe for the CLI to display."""
+
+
 class ScafError(Exception):
     """Base class for user-facing Scaf errors."""
 

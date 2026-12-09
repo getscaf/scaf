@@ -6,7 +6,7 @@ from collections.abc import Sequence
 from pathlib import Path
 
 from .create import CreateOptions, create_project
-from .errors import ScafError, ScafValidationError
+from .errors import CleanupNote, ScafError, ScafValidationError
 from .legacy import normalize_legacy_argv, run_maintenance
 from .preview import PreviewOptions, preview_parent
 from .reports import format_preview, format_status, format_validation
@@ -64,6 +64,13 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _print_error(message: str, error: BaseException) -> None:
+    print(message, file=sys.stderr)
+    for note in getattr(error, "__notes__", ()):
+        if isinstance(note, CleanupNote):
+            print(note, file=sys.stderr)
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     try:
         parser = build_parser()
@@ -104,11 +111,11 @@ def main(argv: Sequence[str] | None = None) -> int:
             update_project(Path.cwd(), args.vcs_ref)
         elif args.command == "status":
             print(format_status(status_project(Path.cwd())))
-    except KeyboardInterrupt:
-        print("scaf: interrupted", file=sys.stderr)
+    except KeyboardInterrupt as error:
+        _print_error("scaf: interrupted", error)
         return 130
     except ScafError as error:
-        print(f"{type(error).__name__}: {error}", file=sys.stderr)
+        _print_error(f"{type(error).__name__}: {error}", error)
         return 2
     return 0
 

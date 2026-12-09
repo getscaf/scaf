@@ -6,8 +6,10 @@ import sys
 from types import SimpleNamespace
 
 import pytest
+from support.copier_templates import create_copier_template
 
-from scaf_cli import atomic_fs, staging
+from scaf_cli import atomic_fs, managed_paths, staging
+from scaf_cli.cli import main
 from scaf_cli.errors import ScafTemplateError, ScafTransactionError, ScafValidationError
 from scaf_cli.inventory import FileRecord
 from scaf_cli.manifest import parse_manifest
@@ -172,6 +174,110 @@ def test_failed_parent_task_removes_read_only_staging_without_following_links(tm
     finally:
         for leftover in tmp_path.glob(".project.scaf-*/read-only"):
             leftover.chmod(0o755)
+
+
+requires_mode_zero_repair = pytest.mark.skipif(
+    sys.platform != "linux" or not hasattr(os, "O_PATH") or os.geteuid() == 0,
+    reason="requires Linux O_PATH and a non-root user",
+)
+
+
+@requires_mode_zero_repair
+def test_create_cleans_mode_zero_directory_after_task_failure(
+    tmp_path, isolate_git_config, capsys
+):
+    source = create_copier_template(
+        tmp_path / "parent",
+        {
+            "_subdirectory": "template",
+            "_tasks": [
+                [
+                    sys.executable,
+                    "-c",
+                    "from pathlib import Path; p = Path('blocked'); p.mkdir(); "
+                    "(p / 'task-output').touch(); p.chmod(0); raise SystemExit(4)",
+                ]
+            ],
+        },
+        {"scaf.yaml": "{}\n"},
+    )
+    destination = tmp_path / "project"
+    try:
+        assert main(["create", str(source), str(destination), "--defaults"]) == 2
+        error = capsys.readouterr().err
+        assert error.startswith("ScafTemplateError: Parent task 1 ")
+        assert "failed: exit status 4." in error
+        assert not destination.exists()
+        assert not list(tmp_path.glob(".project.scaf-*"))
+    finally:
+        for leftover in tmp_path.glob(".project.scaf-*/blocked"):
+            leftover.chmod(0o700)
+
+
+@requires_mode_zero_repair
+def test_cleanup_does_not_chmod_a_replacement_for_a_mode_zero_child(
+    tmp_path, monkeypatch
+):
+    destination = tmp_path / "project"
+    open_directory = os.open
+    stage = None
+
+    def replace_before_pin(name, flags, *, dir_fd=None):
+        if name == "blocked" and flags & os.O_PATH:
+            blocked = stage / name
+            blocked.rename(stage / "original")
+            blocked.mkdir()
+            (blocked / "keep").write_text("replacement")
+            blocked.chmod(0)
+        return open_directory(name, flags, dir_fd=dir_fd)
+
+    def fail_task(root):
+        nonlocal stage
+        stage = root
+        (stage / "blocked").mkdir(mode=0)
+        raise ScafTemplateError("parent task failed")
+
+    try:
+        with monkeypatch.context() as patch:
+            patch.setattr(os, "open", replace_before_pin)
+            with pytest.raises(ScafTemplateError, match="parent task failed"):
+                staging.stage_create(destination, fail_task)
+        assert (stage / "original").exists()
+        blocked = stage / "blocked"
+        assert stat.S_IMODE(blocked.stat().st_mode) == 0
+        blocked.chmod(0o700)
+        assert (blocked / "keep").read_text() == "replacement"
+    finally:
+        if stage is not None:
+            for name in ("original", "blocked"):
+                if (stage / name).exists():
+                    (stage / name).chmod(0o700)
+
+
+def test_create_reports_staging_path_when_cleanup_fails(
+    tmp_path, isolate_git_config, monkeypatch, capsys
+):
+    source = create_copier_template(
+        tmp_path / "parent",
+        {"_subdirectory": "template", "_tasks": [[sys.executable, "-c", "exit(4)"]]},
+        {"scaf.yaml": "{}\n"},
+    )
+    destination = tmp_path / "project"
+
+    def fail_cleanup(*args):
+        raise OSError(errno.EIO, "forced cleanup failure", "rendered-secret")
+
+    monkeypatch.setattr(managed_paths, "remove_verified_directory", fail_cleanup)
+    assert main(["create", str(source), str(destination), "--defaults"]) == 2
+    error, *notes = capsys.readouterr().err.splitlines()
+    assert error.startswith("ScafTemplateError: Parent task 1 ")
+    assert error.endswith("failed: exit status 4.")
+    (leftover,) = tmp_path.resolve().glob(".project.scaf-*")
+    assert len(notes) == 1
+    assert notes[0].startswith(f"Cannot remove staging directory '{leftover}': ")
+    assert "forced cleanup failure" in notes[0]
+    assert "rendered-secret" not in notes[0]
+    assert not destination.exists()
 
 
 def test_unremovable_staging_reports_leftover_without_masking_render_error(tmp_path):
