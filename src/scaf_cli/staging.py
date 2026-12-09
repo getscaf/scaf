@@ -10,12 +10,10 @@ from .atomic_fs import creation_mode, rename_directory_noreplace
 from .errors import ScafTransactionError, ScafValidationError
 from .inventory import FileRecord
 from .managed_paths import (
-    DIRECTORY_FLAGS,
     PARENT_FLAGS,
-    remove_verified_directory,
+    owned_directory,
     require_safe_ancestors,
     require_same_directory,
-    rmdir_verified,
 )
 from .state_files import ProjectState, managed_state_path, write_project_state
 
@@ -134,55 +132,36 @@ def stage_create(destination: Path, render: Callable[[Path], None]) -> None:
     if os.path.lexists(destination):
         raise ScafValidationError(f"Destination '{destination}' already exists.")
 
-    with _open_destination_parent(destination.parent) as (parent, parent_fd):
+    with (
+        _open_destination_parent(destination.parent) as (parent, parent_fd),
+        ExitStack() as opened,
+    ):
         if _entry_exists(destination.name, parent_fd):
             raise ScafValidationError(f"Destination '{destination}' already exists.")
-        expected = staging_fd = None
-        ready = False
-        try:
+        while True:
+            name = f".{destination.name}.scaf-{secrets.token_urlsafe(6)}"
+            staging_root = parent / name
+            label = f"staging directory '{staging_root}'"
+            allocation_error = f"Cannot allocate {label} for '{destination}'"
             try:
-                while True:
-                    name = f".{destination.name}.scaf-{secrets.token_urlsafe(6)}"
-                    staging_root = parent / name
-                    try:
-                        os.mkdir(name, 0o700, dir_fd=parent_fd)
-                    except FileExistsError:
-                        continue
-                    break
-                # A same-user race between mkdir and this stat is out of scope.
-                expected = os.stat(name, dir_fd=parent_fd, follow_symlinks=False)
-                staging_fd = os.open(name, DIRECTORY_FLAGS, dir_fd=parent_fd)
-                # Keep the verified inode alive throughout rendering and cleanup.
-                require_same_directory(expected, os.fstat(staging_fd), name)
+                os.mkdir(name, 0o700, dir_fd=parent_fd)
+            except FileExistsError:
+                continue
             except OSError as error:
-                raise ScafTransactionError(
-                    f"Cannot allocate staging directory '{staging_root}' for '{destination}': {error}"
-                ) from error
-            ready = True
-            render(staging_root)
-            try:
-                mode = creation_mode(0o777)
-                _verify_render_paths(staging_root, destination, parent_fd, expected)
-                os.fchmod(staging_fd, mode)
-            except (OSError, CalledProcessError, ValueError):
-                raise ScafTransactionError(
-                    f"Cannot set permissions on staged project {str(staging_root)!r}."
-                ) from None
-            commit_create(staging_root, destination, parent_fd=parent_fd)
-        except BaseException as error:
-            if expected is not None:
-                try:
-                    if ready:
-                        remove_verified_directory(name, parent_fd, expected, staging_fd)
-                    else:
-                        # Nothing was rendered; remove only the verified empty entry.
-                        rmdir_verified(name, parent_fd, expected)
-                except (OSError, RecursionError) as cleanup_error:
-                    note = f"Cannot remove staging directory '{staging_root}': {cleanup_error}"
-                    if not hasattr(error, "add_note"):  # Python 3.10
-                        raise error from ScafTransactionError(note)
-                    error.add_note(note)
-            raise
-        finally:
-            if staging_fd is not None:
-                os.close(staging_fd)
+                raise ScafTransactionError(f"{allocation_error}: {error}") from error
+            break
+        staging_fd, expected = opened.enter_context(
+            owned_directory(
+                parent_fd, name, label=label, allocation_error=allocation_error
+            )
+        )
+        render(staging_root)
+        try:
+            mode = creation_mode(0o777)
+            _verify_render_paths(staging_root, destination, parent_fd, expected)
+            os.fchmod(staging_fd, mode)
+        except (OSError, CalledProcessError, ValueError):
+            raise ScafTransactionError(
+                f"Cannot set permissions on staged project {str(staging_root)!r}."
+            ) from None
+        commit_create(staging_root, destination, parent_fd=parent_fd)

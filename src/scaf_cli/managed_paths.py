@@ -3,7 +3,7 @@ import os
 import stat
 import sys
 from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
@@ -127,6 +127,58 @@ def remove_verified_directory(
 
 
 @contextmanager
+def owned_directory(
+    parent_fd: int,
+    name: str,
+    *,
+    label: str,
+    pin_identity: bool = False,
+    allocation_error: str | None = None,
+) -> Iterator[tuple[int, os.stat_result]]:
+    """Adopt a just-created directory, removing only the verified inode on failure."""
+    expected = verified_fd = None
+    with ExitStack() as opened:
+        try:
+            try:
+                # Record identity before any open that may need read permission.
+                # Same-user replacement between mkdir and stat is out of scope.
+                expected = os.stat(name, dir_fd=parent_fd, follow_symlinks=False)
+                if pin_identity and sys.platform == "linux" and hasattr(os, "O_PATH"):
+                    identity_fd = os.open(name, PARENT_FLAGS, dir_fd=parent_fd)
+                    opened.callback(os.close, identity_fd)
+                    require_same_directory(expected, os.fstat(identity_fd), name)
+                    fd = os.open(".", DIRECTORY_FLAGS, dir_fd=identity_fd)
+                else:
+                    fd = os.open(name, DIRECTORY_FLAGS, dir_fd=parent_fd)
+                opened.callback(os.close, fd)
+                require_same_directory(expected, os.fstat(fd), name)
+            except OSError as error:
+                if allocation_error is not None:
+                    raise ScafTransactionError(
+                        f"{allocation_error}: {error}"
+                    ) from error
+                raise
+            verified_fd = fd
+            yield verified_fd, expected
+        except BaseException as error:
+            if expected is not None:
+                try:
+                    if verified_fd is None:
+                        # Rendering has not started, even if the open failed.
+                        rmdir_verified(name, parent_fd, expected)
+                    else:
+                        remove_verified_directory(
+                            name, parent_fd, expected, verified_fd
+                        )
+                except (OSError, RecursionError) as cleanup_error:
+                    note = f"Cannot remove {label}: {cleanup_error}"
+                    if not hasattr(error, "add_note"):  # Python 3.10
+                        raise error from ScafTransactionError(note)
+                    error.add_note(note)
+            raise
+
+
+@contextmanager
 def claim_copy_destination(destination: Path) -> Iterator[None]:
     """Create the real Copier destination exclusively, removing only our inode on failure."""
     destination.parent.mkdir(parents=True, exist_ok=True)
@@ -141,42 +193,12 @@ def claim_copy_destination(destination: Path) -> Iterator[None]:
             raise ScafValidationError(
                 f"Destination '{destination}' already exists."
             ) from error
-        expected = identity_fd = directory_fd = None
-        ready = False
-        try:
-            # Record the identity before any open that may need read permission.
-            # The mkdir-to-stat window has the same threat model as stage_create.
-            expected = os.stat(name, dir_fd=parent_fd, follow_symlinks=False)
-            if sys.platform == "linux" and hasattr(os, "O_PATH"):
-                identity_fd = os.open(name, PARENT_FLAGS, dir_fd=parent_fd)
-                require_same_directory(expected, os.fstat(identity_fd), name)
-                directory_fd = os.open(".", DIRECTORY_FLAGS, dir_fd=identity_fd)
-            else:
-                directory_fd = os.open(name, DIRECTORY_FLAGS, dir_fd=parent_fd)
-            require_same_directory(expected, os.fstat(directory_fd), name)
-            ready = True
+        with owned_directory(
+            parent_fd,
+            name,
+            label=f"copy destination '{destination}'",
+            pin_identity=True,
+        ):
             yield
-        except BaseException as error:
-            if expected is not None:
-                try:
-                    if ready:
-                        remove_verified_directory(
-                            name, parent_fd, expected, directory_fd
-                        )
-                    else:
-                        # Rendering has not started: an empty directory can be
-                        # removed via the parent even when it cannot be opened.
-                        rmdir_verified(name, parent_fd, expected)
-                except (OSError, RecursionError) as cleanup_error:
-                    note = f"Cannot remove copy destination '{destination}': {cleanup_error}"
-                    if not hasattr(error, "add_note"):  # Python 3.10
-                        raise error from ScafTransactionError(note)
-                    error.add_note(note)
-            raise
-        finally:
-            if directory_fd is not None:
-                os.close(directory_fd)
-            if identity_fd is not None:
-                os.close(identity_fd)
     finally:
         os.close(parent_fd)
