@@ -81,7 +81,7 @@ class ParentLocator:
         if self.local_path is None:
             return workspace.resolve(self.raw, ref, base, locked=locked)
         # An explicit git+ path uses Git transport, not the working copy.
-        root = _local_parent_path(self.local_path, base)
+        root = local_parent_path(self.local_path, base)
         require_parent_repository_root(root, git.worktree_root(root))
         source = workspace.resolve(root.as_uri(), ref, base, locked=locked)
         return replace(source, locator=f"git+{root}")
@@ -155,7 +155,7 @@ def _has_manifest(root: Path) -> bool:
     return inspect_managed_path(root, "scaf.yaml").kind != "missing"
 
 
-def _local_parent_path(locator: str, invocation_dir: Path) -> Path:
+def local_parent_path(locator: str, invocation_dir: Path) -> Path:
     try:
         return (invocation_dir / Path(locator).expanduser()).resolve(strict=True)
     except (OSError, RuntimeError, ValueError) as error:
@@ -207,7 +207,7 @@ def resolve_compose_parent(
     _contain_copier_clones(workspace)
     git = GitClient(scratch_root=workspace.root)
     if (path := locator.working_copy_path) is not None:
-        root = _local_parent_path(path, base)
+        root = local_parent_path(path, base)
         worktree = git.worktree_root(root)
         require_parent_repository_root(root, worktree)
         if worktree is not None:
@@ -245,7 +245,7 @@ def resolve_dispatch(
     git = GitClient(scratch_root=workspace.root)
 
     if (path := locator.working_copy_path) is not None:
-        local_root = _local_parent_path(path, invocation_dir)
+        local_root = local_parent_path(path, invocation_dir)
         parent_repo = str(local_root)
         worktree = git.worktree_root(local_root)
         if worktree != local_root:

@@ -5,6 +5,7 @@ from tempfile import TemporaryDirectory
 
 from .candidate import (
     ParentLocator,
+    local_parent_path,
     require_parent_config,
     require_parent_repository_root,
     resolve_child,
@@ -19,10 +20,6 @@ from .manifest import ComposeManifest, load_manifest
 from .reports import SourceSummary, ValidationReport, WorkingCopySummary
 from .sources import ResolutionWorkspace, ResolvedSource
 from .version import __version__
-
-
-def _local_path(locator: str, invocation_dir: Path) -> Path:
-    return (invocation_dir / Path(locator).expanduser()).resolve(strict=True)
 
 
 @contextmanager
@@ -90,10 +87,10 @@ def _validate_local_parent(
         else f"Validation needs a local parent directory, not {locator!r}."
     )
     try:
-        root = _local_path(locator, invocation_dir)
+        root = local_parent_path(locator, invocation_dir)
         if not root.is_dir():
             raise ScafValidationError(message)
-    except (OSError, RuntimeError, ValueError) as error:
+    except (ScafResolveError, OSError, RuntimeError, ValueError) as error:
         raise ScafValidationError(message) from error
     if inspect_managed_path(root, "scaf.yaml").kind != "regular":
         raise ScafValidationError(
