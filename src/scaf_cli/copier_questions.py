@@ -103,12 +103,17 @@ def parent_questions(
 
 @contextmanager
 def child_questions(
-    child_name: str, source: ResolvedSource, supplied: Mapping[str, object]
+    child_name: str,
+    source: ResolvedSource,
+    supplied: Mapping[str, object],
+    *,
+    typed_names: frozenset[str] = frozenset(),
 ) -> Iterator[CollectedQuestions]:
     adapter = Copier81Compatibility(child_name=child_name)
     with _question_worker(
         adapter, source, supplied, defaults=True, quiet=True
     ) as worker:
         yield CollectedQuestions(
-            adapter.collect_answers(worker), adapter.secret_questions(worker)
+            adapter.collect_answers(worker, typed_names=typed_names),
+            adapter.secret_questions(worker),
         )

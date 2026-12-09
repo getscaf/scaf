@@ -1,4 +1,5 @@
 from collections.abc import Iterator, Mapping
+from dataclasses import dataclass
 from datetime import date, datetime
 
 from jinja2 import Environment, TemplateError, Undefined, meta, nodes
@@ -71,6 +72,12 @@ def _exact_expression(source: str, environment: Environment) -> str | None:
     return "".join(text for _, _, text in tokens[1:-1])
 
 
+@dataclass(frozen=True)
+class MappedAnswers:
+    values: Mapping[str, object]
+    typed_names: frozenset[str]
+
+
 def evaluate_answer_mapping(
     child_name: str,
     mapping: Mapping[str, object],
@@ -78,9 +85,10 @@ def evaluate_answer_mapping(
     environment: Environment,
     *,
     parent_question_names: frozenset[str] = frozenset(),
-) -> Mapping[str, object]:
+) -> MappedAnswers:
     allowed = parent_question_names | parent_answers.keys() | environment.globals.keys()
     result: dict[str, object] = {}
+    typed_names = set()
     for name, value in mapping.items():
         label = f"Child {child_name!r} answer {name!r}"
         try:
@@ -101,6 +109,7 @@ def evaluate_answer_mapping(
                     source, undefined_to_none=False
                 )
                 evaluated = expression(**parent_answers)
+                typed_names.add(name)
             else:
                 evaluated = environment.from_string(value).render(**parent_answers)
             # Lazy select/map filters may raise only when consumed here.
@@ -113,7 +122,7 @@ def evaluate_answer_mapping(
             raise ScafAnswerError(
                 f"{label} failed ({type(error).__name__})."
             ) from error
-    return result
+    return MappedAnswers(result, frozenset(typed_names))
 
 
 def mapped_secret_questions(

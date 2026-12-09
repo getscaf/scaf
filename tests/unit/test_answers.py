@@ -221,7 +221,7 @@ def mapped_parent(copier_parent_template, trusted_extension):
 def test_mapping_preserves_exact_expression_types(mapped_parent, value, expected):
     result = evaluate_answer_mapping(
         "python", {"option": value}, mapped_parent.answers, mapped_parent.environment
-    )["option"]
+    ).values["option"]
     assert type(result) is type(expected)
     assert result == expected
 
@@ -236,12 +236,14 @@ def test_mapping_uses_parent_variable_delimiters(copier_parent_template):
     with parent_questions(
         parent.source, {}, True, False, False, declarations=parent.config
     ) as questions:
-        assert evaluate_answer_mapping(
+        mapped = evaluate_answer_mapping(
             "python",
             {"option": "[[ enabled ]]"},
             questions.answers,
             questions.environment,
-        ) == {"option": True}
+        )
+        assert mapped.values == {"option": True}
+        assert mapped.typed_names == {"option"}
 
 
 def test_mapping_materializes_lazy_lists(mapped_parent):
@@ -251,7 +253,7 @@ def test_mapping_materializes_lazy_lists(mapped_parent):
     }
     result = evaluate_answer_mapping(
         "python", mapping, mapped_parent.answers, mapped_parent.environment
-    )
+    ).values
     for _ in range(2):
         assert list(result["features"]) == ["lint"]
         assert list(result["numbers"]) == [0, 1]
@@ -364,7 +366,9 @@ def test_storage_drops_template_secrets_and_mapped_parent_secrets(
         inherited = mapped_secret_questions(
             "python", mapping, questions.secret_questions, questions.environment
         )
-        with child_questions("python", child, mapped) as resolved:
+        with child_questions(
+            "python", child, mapped.values, typed_names=mapped.typed_names
+        ) as resolved:
             assert resolved.answers == {
                 "own": "child-value",
                 "derived": "x:token-value",
@@ -489,7 +493,7 @@ def test_template_loading_mapping_is_not_stored_with_parent_secrets(
     ) as questions:
         answers = evaluate_answer_mapping(
             "python", mapping, questions.answers, questions.environment
-        )
+        ).values
         inherited = mapped_secret_questions(
             "python", mapping, questions.secret_questions, questions.environment
         )
@@ -521,9 +525,11 @@ def test_mapping_recognizes_configured_line_syntax(
     with parent_questions(
         parent.source, {}, True, False, False, declarations=parent.config
     ) as questions:
-        assert evaluate_answer_mapping(
+        mapped = evaluate_answer_mapping(
             "python", {"value": expression}, questions.answers, questions.environment
-        ) == {"value": expected}
+        )
+        assert mapped.values == {"value": expected}
+        assert not mapped.typed_names
 
 
 def test_child_validator_checks_supplied_json_string(copier_template):

@@ -396,14 +396,14 @@ class _AnswerQuestion(Question):
             return ignore_parse_failure
         return self._validate_parsed_answer(parsed)
 
-    def validate_stored_answer(self, value: object, expected: str) -> bool:
-        """Validate a decoded state value without passing it through a raw-input cast."""
+    def validate_decoded_answer(self, value: object, expected: str) -> bool:
+        """Validate an already-typed value without a raw-input cast."""
         scalar = _SCALAR_ANSWER_TYPES.get(expected)
         if scalar is not None and type(value) is not scalar:
             return False
         if expected == "json" and not _is_json_value(value):
             return False
-        # Every decoded state value is already a YAML value.
+        # State values and exact mapping results are already YAML-safe.
         self._require_choice(value)
         return self._validate_parsed_answer(value)
 
@@ -619,6 +619,7 @@ class Copier81Compatibility:
         *,
         resolved: bool = False,
         stored: bool = False,
+        typed_names: frozenset[str] = frozenset(),
         single: bool = False,
         require_secret_defaults: bool = False,
     ) -> Mapping[str, object]:
@@ -682,9 +683,12 @@ class Copier81Compatibility:
             try:
                 # Copier verifies this is a supported type before returning it.
                 expected = question.get_type_name()
-                if stored and name in answers.init:
+                decoded = stored or (
+                    name in typed_names and expected in {"yaml", "json"}
+                )
+                if decoded and name in answers.init:
                     answer = answers.init[name]
-                    if not question.validate_stored_answer(answer, expected):
+                    if not question.validate_decoded_answer(answer, expected):
                         raise ValueError("Invalid answer")
                 elif name in answers.init:
                     supplied = answers.init[name]

@@ -396,7 +396,9 @@ def resolve_composition(
                 questions.secret_questions,
                 questions.environment,
             )
-            with child_questions(spec.name, source, supplied) as child:
+            with child_questions(
+                spec.name, source, supplied.values, typed_names=supplied.typed_names
+            ) as child:
                 stored[spec.name] = storable_answers(
                     child.answers, child.secret_questions | inherited
                 )

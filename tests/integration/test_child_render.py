@@ -3,10 +3,12 @@ from collections import Counter
 from pathlib import Path
 
 import pytest
+import yaml
 from copier import Worker
 from support.copier_templates import create_copier_template, resolve_child_answers
 from support.git_repositories import git
 
+from scaf_cli.cli import main
 from scaf_cli.copier_compat import Copier81Compatibility
 from scaf_cli.copier_render import render_child
 from scaf_cli.errors import ScafAnswerError, ScafTemplateError, ScafValidationError
@@ -161,6 +163,46 @@ def test_dispositions_and_context_visibility(copier_template):
         "docs/hide.txt": "not excluded",
         "suppress.txt": "suppressed",
         "visible.txt": "visible",
+    }
+
+
+@pytest.mark.parametrize(
+    ("child_type", "parent_question", "expected"),
+    [
+        ("yaml", {"type": "str", "default": "3.10"}, "3.10"),
+        ("json", {"type": "str", "default": "3.10"}, "3.10"),
+        ("yaml", {"type": "yaml", "default": "!!binary MTIz"}, b"123"),
+    ],
+    ids=["yaml-string", "json-string", "yaml-bytes"],
+)
+def test_exact_mapped_value_keeps_its_type_in_output_and_state(
+    tmp_path, isolate_git_config, child_type, parent_question, expected
+):
+    child = create_copier_template(
+        tmp_path / "child",
+        {key: {"type": child_type} for key in ("mapped", "literal")},
+        {"values.jinja": "{{ mapped | pprint }}:{{ literal | pprint }}"},
+    )
+    manifest = {
+        "dependencies": [
+            {
+                "name": "child",
+                "repo": str(child),
+                "answers": {"mapped": "{{ release }}", "literal": "3.10"},
+            }
+        ]
+    }
+    parent = create_copier_template(
+        tmp_path / "parent",
+        {"_subdirectory": "template", "release": parent_question},
+        {"scaf.yaml": yaml.safe_dump(manifest)},
+    )
+    project = tmp_path / "project"
+    assert main(["create", str(parent), str(project), "--defaults"]) == 0
+    assert (project / "values").read_text() == f"{expected!r}:3.1"
+    assert yaml.safe_load((project / ".scaf/answers/child.yml").read_text()) == {
+        "mapped": expected,
+        "literal": 3.1,
     }
 
 
