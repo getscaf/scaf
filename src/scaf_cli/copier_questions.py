@@ -59,12 +59,15 @@ def validate_questions(
     *,
     child_name: str | None = None,
     source_paths: tuple[str, ...] | None = None,
+    declarations: Mapping[str, object] | None = None,
 ) -> None:
     """Load trusted Copier questions and check supplied keys without collecting answers."""
     adapter = Copier81Compatibility(child_name=child_name)
     with _question_worker(
         adapter, source, supplied, defaults=True, quiet=True
     ) as worker:
+        if declarations is not None:
+            adapter.use_parent_config(worker, declarations)
         adapter.validate_questions(worker, source_paths=source_paths)
 
 
@@ -76,16 +79,15 @@ def parent_questions(
     interactive: bool,
     ignore_removed: bool,
     *,
+    declarations: Mapping[str, object],
     stored: bool = False,
     require_secret_defaults: bool = False,
-    declarations: Mapping[str, object] | None = None,
 ) -> Iterator[ParentQuestions]:
     adapter = Copier81Compatibility(ignore_removed=ignore_removed)
     with _question_worker(
         adapter, source, supplied, defaults or not interactive, not interactive
     ) as worker:
-        if declarations is not None:
-            adapter.use_parent_config(worker, declarations)
+        adapter.use_parent_config(worker, declarations)
         answers = adapter.collect_answers(
             worker, stored=stored, require_secret_defaults=require_secret_defaults
         )
@@ -99,26 +101,6 @@ def parent_questions(
         )
 
 
-def collect_parent_answers(
-    source: ResolvedSource,
-    supplied: Mapping[str, object],
-    defaults: bool,
-    interactive: bool,
-    ignore_removed: bool,
-    *,
-    require_secret_defaults: bool = False,
-) -> Mapping[str, object]:
-    with parent_questions(
-        source,
-        supplied,
-        defaults,
-        interactive,
-        ignore_removed,
-        require_secret_defaults=require_secret_defaults,
-    ) as questions:
-        return questions.answers
-
-
 @contextmanager
 def child_questions(
     child_name: str, source: ResolvedSource, supplied: Mapping[str, object]
@@ -130,10 +112,3 @@ def child_questions(
         yield CollectedQuestions(
             adapter.collect_answers(worker), adapter.secret_questions(worker)
         )
-
-
-def resolve_child_answers(
-    child_name: str, source: ResolvedSource, supplied: Mapping[str, object]
-) -> Mapping[str, object]:
-    with child_questions(child_name, source, supplied) as questions:
-        return questions.answers

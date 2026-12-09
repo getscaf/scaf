@@ -103,7 +103,7 @@ def _validate_local_parent(
     worktree = git.worktree_root(root)
     require_parent_repository_root(root, worktree)
     manifest = load_manifest(root, __version__)
-    require_parent_config(root)
+    declarations = require_parent_config(root)
     if not offline:
         with _validation_workspace() as workspace:
             workspace.enter_context(
@@ -111,7 +111,9 @@ def _validate_local_parent(
             )
             # Non-Git parents retain config-only validation, without a tree walk.
             source_paths = git.worktree_paths(root) if worktree is not None else ()
-            validate_questions(root, {}, source_paths=source_paths)
+            validate_questions(
+                root, {}, source_paths=source_paths, declarations=declarations
+            )
             _validate_children(workspace, root, manifest)
     return _report(
         _working_copy_summary(git, root, worktree), manifest, offline=offline
@@ -130,11 +132,12 @@ def validate_parent(
         )
 
     with _validation_workspace() as workspace:
-        parent = resolve_compose_parent(
+        resolved = resolve_compose_parent(
             workspace, parent_locator, None, invocation_dir
-        ).source
+        )
+        parent = resolved.source
         manifest = load_manifest(parent.root, __version__)
-        validate_questions(parent, {})
+        validate_questions(parent, {}, declarations=resolved.config)
         _validate_children(workspace, parent, manifest)
         return _report(
             SourceSummary(

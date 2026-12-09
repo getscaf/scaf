@@ -10,6 +10,7 @@ import yaml
 from support.copier_templates import create_copier_template
 from support.git_repositories import git
 
+from scaf_cli.candidate import require_parent_config
 from scaf_cli.copier_compat import DeferredTask
 from scaf_cli.copier_render import render_child, render_parent
 from scaf_cli.errors import ScafTemplateError, ScafValidationError
@@ -43,6 +44,7 @@ def render(source, answers=None, context=None, *, finalize_tasks=False):
         answers or {},
         context or {"scaf": {}},
         "my-app",
+        declarations=require_parent_config(source.root),
         finalize_tasks=finalize_tasks,
     )
 
@@ -156,7 +158,7 @@ def test_parent_omits_copier_answers_output(parent_template, config):
 def test_parent_requires_literal_template_subdirectory(copier_template, config):
     source = copier_template(config, {"template/file.jinja": "{{ undefined }}"})
     with pytest.raises(ScafValidationError, match="_subdirectory.*template"):
-        render(source)
+        render_parent(source, {}, {"scaf": {}}, "my-app", declarations=config)
 
 
 @pytest.mark.parametrize(

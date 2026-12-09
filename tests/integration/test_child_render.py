@@ -4,11 +4,10 @@ from pathlib import Path
 
 import pytest
 from copier import Worker
-from support.copier_templates import create_copier_template
+from support.copier_templates import create_copier_template, resolve_child_answers
 from support.git_repositories import git
 
 from scaf_cli.copier_compat import Copier81Compatibility
-from scaf_cli.copier_questions import resolve_child_answers
 from scaf_cli.copier_render import render_child
 from scaf_cli.errors import ScafAnswerError, ScafTemplateError, ScafValidationError
 from scaf_cli.managed_paths import normalized_file_mode

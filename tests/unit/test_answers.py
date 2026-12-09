@@ -1,7 +1,11 @@
 import copier
 import pytest
 import yaml
-from support.copier_templates import create_copier_template
+from support.copier_templates import (
+    collect_parent_answers,
+    create_copier_template,
+    resolve_child_answers,
+)
 from support.git_repositories import commit_files, create_tag, git
 
 from scaf_cli import copier_compat
@@ -10,13 +14,9 @@ from scaf_cli.answers import (
     mapped_secret_questions,
     storable_answers,
 )
+from scaf_cli.candidate import ParentLocator, resolve_compose_parent
 from scaf_cli.copier_compat import Copier81Compatibility, DeferredTask
-from scaf_cli.copier_questions import (
-    child_questions,
-    collect_parent_answers,
-    parent_questions,
-    resolve_child_answers,
-)
+from scaf_cli.copier_questions import child_questions, parent_questions
 from scaf_cli.errors import ScafAnswerError, ScafTemplateError, ScafValidationError
 from scaf_cli.sources import ResolutionWorkspace
 
@@ -40,8 +40,10 @@ def fail_if_prompted(*args, **kwargs):
     pytest.fail("non-interactive answer collection must not prompt")
 
 
-def test_parent_questions_are_prompted_in_declared_order(copier_template, monkeypatch):
-    parent = copier_template({"zeta": "first", "alpha": "{{ zeta }}-second"})
+def test_parent_questions_are_prompted_in_declared_order(
+    copier_parent_template, monkeypatch
+):
+    parent = copier_parent_template({"zeta": "first", "alpha": "{{ zeta }}-second"})
     asked = []
 
     def answer_prompt(structures, *, answers):
@@ -57,10 +59,12 @@ def test_parent_questions_are_prompted_in_declared_order(copier_template, monkey
     assert asked == ["zeta", "alpha"]
 
 
-def test_parent_answers_file_values_are_parsed(copier_template, tmp_path, monkeypatch):
+def test_parent_answers_file_values_are_parsed(
+    copier_parent_template, tmp_path, monkeypatch
+):
     path = tmp_path / "answers.yml"
     path.write_text('count: "2"\n', encoding="utf-8")
-    parent = copier_template({"count": {"type": "int", "choices": [2, 4]}})
+    parent = copier_parent_template({"count": {"type": "int", "choices": [2, 4]}})
     monkeypatch.setattr(copier_compat, "unsafe_prompt", fail_if_prompted)
     assert collect_parent_answers(
         parent, yaml.safe_load(path.read_text()), False, True, False
@@ -68,8 +72,8 @@ def test_parent_answers_file_values_are_parsed(copier_template, tmp_path, monkey
 
 
 @pytest.mark.parametrize("value", ["3", "4", "invalid"])
-def test_parent_rejects_invalid_supplied_answer(copier_template, value):
-    parent = copier_template(
+def test_parent_rejects_invalid_supplied_answer(copier_parent_template, value):
+    parent = copier_parent_template(
         {
             "count": {
                 "type": "int",
@@ -82,19 +86,29 @@ def test_parent_rejects_invalid_supplied_answer(copier_template, value):
         collect_parent_answers(parent, {"count": value}, True, False, False)
 
 
-def test_parent_defaults_do_not_prompt(copier_template, monkeypatch):
-    parent = copier_template({"count": {"type": "int", "default": "2"}})
+def test_parent_defaults_do_not_prompt(copier_parent_template, monkeypatch):
+    parent = copier_parent_template({"count": {"type": "int", "default": "2"}})
     monkeypatch.setattr(copier_compat, "unsafe_prompt", fail_if_prompted)
     assert collect_parent_answers(parent, {}, True, True, False) == {"count": 2}
 
 
-def test_parent_uses_resolved_commit(copier_template, tmp_path):
-    repo = create_copier_template(tmp_path / "repo", {"value": "tagged"})
+def test_parent_uses_resolved_commit(tmp_path, isolate_git_config):
+    repo = create_copier_template(
+        tmp_path / "repo",
+        {"_subdirectory": "template", "value": "tagged"},
+        {"scaf.yaml": "dependencies: []"},
+    )
     create_tag(repo, "1.0.0", git(repo, "rev-parse", "HEAD"))
-    commit = commit_files(repo, {"copier.yaml": "value: from-head\n"}, "Change answer")
+    commit = commit_files(
+        repo,
+        {"copier.yaml": "_subdirectory: template\nvalue: from-head\n"},
+        "Change answer",
+    )
     with ResolutionWorkspace(tmp_path / "workspace") as workspace:
-        source = workspace.resolve(str(repo), commit, tmp_path)
-        assert collect_parent_answers(source, {}, True, False, False) == {
+        parent = resolve_compose_parent(
+            workspace, ParentLocator.parse(str(repo)), commit, tmp_path
+        )
+        assert collect_parent_answers(parent, {}, True, False, False) == {
             "value": "from-head"
         }
 
@@ -121,9 +135,10 @@ def test_child_uses_mapping_then_active_defaults_without_prompting(
 
 @pytest.mark.parametrize("collect_child", [False, True], ids=["parent", "child"])
 def test_question_defaults_and_when_use_trusted_extensions(
-    copier_template, trusted_extension, collect_child
+    copier_template, copier_parent_template, trusted_extension, collect_child
 ):
-    source = copier_template(
+    make_template = copier_template if collect_child else copier_parent_template
+    source = make_template(
         {
             "_jinja_extensions": [trusted_extension],
             "name": {
@@ -160,8 +175,8 @@ def test_child_reports_unknown_question(copier_template):
 
 
 @pytest.fixture
-def mapped_parent(copier_template, trusted_extension):
-    parent = copier_template(
+def mapped_parent(copier_parent_template, trusted_extension):
+    parent = copier_parent_template(
         {
             "_jinja_extensions": [trusted_extension],
             "python_version": "3.10",
@@ -172,7 +187,9 @@ def mapped_parent(copier_template, trusted_extension):
             "items": [1, 2],
         }
     )
-    with parent_questions(parent, {}, True, False, False) as questions:
+    with parent_questions(
+        parent.source, {}, True, False, False, declarations=parent.config
+    ) as questions:
         yield questions
 
 
@@ -209,14 +226,16 @@ def test_mapping_preserves_exact_expression_types(mapped_parent, value, expected
     assert result == expected
 
 
-def test_mapping_uses_parent_variable_delimiters(copier_template):
-    parent = copier_template(
+def test_mapping_uses_parent_variable_delimiters(copier_parent_template):
+    parent = copier_parent_template(
         {
             "_envops": {"variable_start_string": "[[", "variable_end_string": "]]"},
             "enabled": True,
         }
     )
-    with parent_questions(parent, {}, True, False, False) as questions:
+    with parent_questions(
+        parent.source, {}, True, False, False, declarations=parent.config
+    ) as questions:
         assert evaluate_answer_mapping(
             "python",
             {"option": "[[ enabled ]]"},
@@ -268,16 +287,16 @@ def test_mapping_errors_name_child_and_key(mapped_parent, value):
     assert "Traceback" not in str(error.value)
 
 
-def test_version_guard_runs_before_worker_calls(copier_template, monkeypatch):
-    parent = copier_template({"name": "default"})
+def test_version_guard_runs_before_worker_calls(copier_parent_template, monkeypatch):
+    parent = copier_parent_template({"name": "default"})
     monkeypatch.setattr(copier, "__version__", "8.2.0")
     monkeypatch.setattr(copier.Worker, "__enter__", fail_if_prompted)
     with pytest.raises(ScafTemplateError, match=r"8\.1\.0.*8\.2\.0"):
         collect_parent_answers(parent, {}, True, False, False)
 
 
-def test_parent_ctrl_c_becomes_template_error(copier_template, monkeypatch):
-    parent = copier_template({"name": "default"})
+def test_parent_ctrl_c_becomes_template_error(copier_parent_template, monkeypatch):
+    parent = copier_parent_template({"name": "default"})
 
     def interrupt(*args, **kwargs):
         raise KeyboardInterrupt
@@ -295,15 +314,17 @@ def test_parent_ctrl_c_becomes_template_error(copier_template, monkeypatch):
         {"_jinja_extensions": ["scaf_nonexistent_extension_for_testing.Extension"]},
     ],
 )
-def test_parent_load_failures_become_template_errors(copier_template, config):
-    parent = copier_template({**config, "name": "default"})
+def test_parent_load_failures_become_template_errors(copier_parent_template, config):
+    parent = copier_parent_template({**config, "name": "default"})
     with pytest.raises(ScafTemplateError) as error:
         collect_parent_answers(parent, {}, True, False, False)
     assert "Traceback" not in str(error.value)
 
 
-def test_storage_drops_template_secrets_and_mapped_parent_secrets(copier_template):
-    parent = copier_template(
+def test_storage_drops_template_secrets_and_mapped_parent_secrets(
+    copier_template, copier_parent_template
+):
+    parent = copier_parent_template(
         {
             "_secret_questions": ["range"],
             "token": {"secret": True, "default": "token-value"},
@@ -326,7 +347,9 @@ def test_storage_drops_template_secrets_and_mapped_parent_secrets(copier_templat
         "legacy": "{{ range }}",
         "visible": "{{ visible }}",
     }
-    with parent_questions(parent, {}, True, False, False) as questions:
+    with parent_questions(
+        parent.source, {}, True, False, False, declarations=parent.config
+    ) as questions:
         assert questions.answers == {
             "token": "token-value",
             "range": "legacy-value",
@@ -354,9 +377,9 @@ def test_storage_drops_template_secrets_and_mapped_parent_secrets(copier_templat
 
 
 def test_update_drops_obsolete_answers_and_uses_secret_default(
-    copier_template, monkeypatch
+    copier_parent_template, monkeypatch
 ):
-    parent = copier_template(
+    parent = copier_parent_template(
         {
             "prefix": "fresh",
             "token": {"secret": True, "default": "{{ prefix }}-token"},
@@ -373,8 +396,10 @@ def test_update_drops_obsolete_answers_and_uses_secret_default(
     ) == {"prefix": "new", "token": "new-token"}
 
 
-def test_update_reports_secret_question_without_default(copier_template):
-    parent = copier_template({"_secret_questions": ["token"], "token": {"type": "str"}})
+def test_update_reports_secret_question_without_default(copier_parent_template):
+    parent = copier_parent_template(
+        {"_secret_questions": ["token"], "token": {"type": "str"}}
+    )
     with pytest.raises(ScafAnswerError, match="Parent.*token.*default"):
         collect_parent_answers(
             parent, {}, False, True, False, require_secret_defaults=True
@@ -453,13 +478,15 @@ def test_finalize_tasks_renders_without_executing(copier_template, tmp_path):
     ids=["include", "import", "from-import", "extends"],
 )
 def test_template_loading_mapping_is_not_stored_with_parent_secrets(
-    copier_template, expression, files, expected
+    copier_parent_template, expression, files, expected
 ):
-    parent = copier_template(
+    parent = copier_parent_template(
         {"token": {"secret": True, "default": "secret-value"}}, files
     )
     mapping = {"derived": expression, "visible": "ordinary"}
-    with parent_questions(parent, {}, True, False, False) as questions:
+    with parent_questions(
+        parent.source, {}, True, False, False, declarations=parent.config
+    ) as questions:
         answers = evaluate_answer_mapping(
             "python", mapping, questions.answers, questions.environment
         )
@@ -483,15 +510,17 @@ def test_template_loading_mapping_is_not_stored_with_parent_secrets(
     ids=["line-statement", "line-comment", "literal-prefix"],
 )
 def test_mapping_recognizes_configured_line_syntax(
-    copier_template, expression, expected
+    copier_parent_template, expression, expected
 ):
-    parent = copier_template(
+    parent = copier_parent_template(
         {
             "_envops": {"line_statement_prefix": "#%", "line_comment_prefix": "##"},
             "enabled": True,
         }
     )
-    with parent_questions(parent, {}, True, False, False) as questions:
+    with parent_questions(
+        parent.source, {}, True, False, False, declarations=parent.config
+    ) as questions:
         assert evaluate_answer_mapping(
             "python", {"value": expression}, questions.answers, questions.environment
         ) == {"value": expected}
@@ -516,9 +545,10 @@ def test_child_validator_checks_supplied_json_string(copier_template):
 @pytest.mark.parametrize("field", ["default", "when"])
 @pytest.mark.parametrize("owner", ["Parent", "Child 'python'"])
 def test_question_jinja_error_reports_safe_owner_and_question(
-    copier_template, field, owner
+    copier_template, copier_parent_template, field, owner
 ):
-    source = copier_template(
+    make_template = copier_parent_template if owner == "Parent" else copier_template
+    source = make_template(
         {
             "setting": {
                 "type": "str",

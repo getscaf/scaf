@@ -132,6 +132,18 @@ def test_online_loads_trusted_questions_at_selected_child_ref_without_rendering(
         assert "scaf preview" in output.out
 
 
+@pytest.mark.parametrize("file_url", [False, True], ids=["local-path", "file-url"])
+def test_online_loads_parent_config_only_once(
+    tmp_path, isolate_git_config, copier_config_loads, file_url
+):
+    parent = make_parent(
+        tmp_path / "parent", {}, {"required": {"type": "str"}}, git=True
+    )
+    locator = parent.as_uri() if file_url else str(parent)
+    assert main(["validate", locator]) == 0
+    assert len(copier_config_loads) == 1
+
+
 def test_offline_only_reads_local_parent(tmp_path, monkeypatch, capsys):
     make_parent(
         tmp_path / "parent",
