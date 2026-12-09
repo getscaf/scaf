@@ -144,7 +144,11 @@ def storable_value(label: str, value: object) -> object:
     if isinstance(value, str):
         # PyYAML does not represent string subclasses such as Markup.
         return str(value)
-    if value is None or isinstance(value, (bool, int, float)):
+    if (
+        value is None
+        or isinstance(value, (bool, int, float))
+        or type(value) in (bytes, date, datetime)
+    ):
         return value
     if isinstance(value, Mapping):
         items = {}

@@ -5,7 +5,7 @@ import stat
 import subprocess
 import sys
 import tempfile
-from datetime import date
+from datetime import date, datetime, timezone
 
 import pytest
 import yaml
@@ -53,18 +53,26 @@ def create_project(parent, monkeypatch, *options):
     return project
 
 
-def test_yaml_answer_scalar_keys_round_trip_through_create_and_update(
-    tmp_path, monkeypatch
+def test_yaml_answer_scalars_round_trip_through_create_status_and_update(
+    tmp_path, monkeypatch, capsys
 ):
+    settings = {
+        200: "ok",
+        "released": date(2026, 8, 19),
+        "published": datetime(2026, 8, 19, 12, tzinfo=timezone.utc),
+        "payload": b"123",
+    }
+    render = "{{ settings[200] }} {{ settings.released }} {{ settings.payload[0] }}"
+    rendered = "ok 2026-08-19 49"
     child = create_copier_template(
         tmp_path / "child",
         {"settings": {"type": "yaml"}},
-        {"child.txt.jinja": "{{ settings[200] }}"},
+        {"child.txt.jinja": render},
     )
-    config = {"settings": {"type": "yaml", "default": {200: "ok"}}}
+    config = {"settings": {"type": "yaml", "default": settings}}
     parent = make_parent(
         tmp_path / "parent",
-        files={"parent.txt.jinja": "create: {{ settings[200] }}"},
+        files={"parent.txt.jinja": "create: " + render},
         config=config,
         manifest={
             "dependencies": [
@@ -77,29 +85,33 @@ def test_yaml_answer_scalar_keys_round_trip_through_create_and_update(
         },
     )
     project = create_project(parent, monkeypatch)
-    assert (project / "parent.txt").read_text() == "create: ok"
-    assert (project / "child.txt").read_text() == "ok"
-    assert load_project_state(project).answers == {
-        "parent": {"settings": {200: "ok"}},
-        "child": {"settings": {200: "ok"}},
-    }
+    expected = {"settings": settings}
 
+    def assert_project(phase):
+        assert (project / "parent.txt").read_text() == f"{phase}: {rendered}"
+        assert (project / "child.txt").read_text() == rendered
+        assert load_project_state(project).answers == {
+            "parent": expected,
+            "child": expected,
+        }
+        capsys.readouterr()
+        assert main(["status"]) == 0
+        assert capsys.readouterr().out.endswith(
+            "Local changes (potential update conflicts):\n  (none)\n"
+        )
+
+    assert_project("create")
     config["settings"]["default"] = {200: "new default"}
     commit_files(
         parent,
         {
             "copier.yaml": yaml.safe_dump({"_subdirectory": "template", **config}),
-            "template/parent.txt.jinja": "update: {{ settings[200] }}",
+            "template/parent.txt.jinja": "update: " + render,
         },
         "Change the YAML default and parent output",
     )
     assert main(["update"]) == 0
-    assert (project / "parent.txt").read_text() == "update: ok"
-    assert (project / "child.txt").read_text() == "ok"
-    assert load_project_state(project).answers == {
-        "parent": {"settings": {200: "ok"}},
-        "child": {"settings": {200: "ok"}},
-    }
+    assert_project("update")
 
 
 def test_update_after_checkout_with_different_umask(tmp_path, monkeypatch, capsys):
