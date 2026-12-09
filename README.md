@@ -86,6 +86,10 @@ scaf status
   `status` takes an exclusive lock, creating `.scaf/scaf.lock` if needed, and
   may recover or clean up an existing transaction journal before reporting.
 
+`git+<path>` and `file://` locators are Git URLs: Scaf uses committed history
+(by default the highest release tag, or `HEAD` if there is none), and their
+`scaf.yaml` cannot use relative child paths.
+
 A valid root `scaf.yaml` selects Compose mode. An invalid manifest is an error.
 If there is no manifest, `create` uses trusted Copier directly at the
 requested destination. That fallback supports local non-Git templates, bare Git
@@ -119,8 +123,9 @@ The `template/` directory can be omitted if there are no parent-rendered files.
 Its `scaf.yaml` declares child repositories and refs, maps answers to
 child questions, classifies child outputs and declares compose rules. A child
 must resolve all its questions from mapped answers and its own defaults.
-The parent and children must resolve to Git commits; local Compose repositories
-must be clean. Nested Compose graphs are not supported in v1.
+The parent and children must resolve to Git commits; Compose repositories
+specified by plain local paths must be clean. Nested Compose graphs are not
+supported in v1.
 
 A child file can be **excluded** from composition, **suppressed** from automatic
 output while remaining available to compose rules, or exposed as text to the
