@@ -176,7 +176,7 @@ Because the name is also a file name, Scaf rejects the name `parent` in any lett
 
 #### `repo`
 
-Required. A Git repository reference Scaf can resolve through Copier. Remote Git references and local Git repositories are valid. A local working tree must have a `HEAD` commit and no tracked, staged, or untracked changes; Scaf must not lock Copier's synthetic snapshot of a dirty tree.
+Required. A Git repository reference Scaf can resolve through Copier. Remote Git references and local Git repositories are valid. A local working tree must have a `HEAD` commit and no tracked, staged, or untracked changes; Scaf must not lock Copier's synthetic snapshot of a dirty tree. A local Compose parent inside a Git working tree must be the root of that repository, not a subdirectory.
 
 Compose accepts Copier 8.1 `gh:` and `gl:` shortcuts. Scaf expands them before Git operations by using Copier 8.1 rules:
 
@@ -192,6 +192,8 @@ Local path bases are explicit:
 - A relative local `<parent-repo>` CLI argument is resolved against the invocation working directory and stored as a canonical absolute path.
 - A relative dependency `repo` is resolved against the root of the resolved parent template containing `scaf.yaml`, never against the invocation directory or destination. The manifest preserves that normalized parent-relative locator so update can resolve it against the candidate parent root.
 - An absolute dependency `repo` is canonicalized and stored as an absolute path.
+
+A `git+` or `file://` parent locator is a Git URL, so it cannot use relative dependency paths.
 
 The lock records each source's resolved commit. Update resolves the stored parent path or the candidate parent's dependency path again; a missing path, non-Git directory, dirty working tree, or missing `HEAD` raises `ScafResolveError` without falling back to the previous lock. Non-Git local directories remain supported only by the existing single-template fallback.
 
@@ -526,7 +528,7 @@ Scaf writes the journal to `.scaf/transactions/.<id>.tmp/` and atomically rename
 
 ### 8.6 Phase 6: Commit
 
-For `create`, Scaf renames the fully staged directory to the destination only after rendering, validation, state generation, and permitted parent tasks succeed. The same-filesystem directory rename is the commit point. If an earlier step fails, Scaf removes the staging directory and re-raises that error with its original class and context. If the final rename fails, Scaf removes staging and raises `ScafTransactionError` with the source and destination paths. Scaf performs no managed destination write before the commit rename and never falls back to piecemeal copying. This guarantee does not claim to undo writes that an unsandboxed parent task makes outside staging.
+For `create`, Scaf renames the fully staged directory to the destination only after rendering, validation, state generation, and permitted parent tasks succeed. The same-filesystem directory rename is the commit point. If an earlier step fails, Scaf attempts to remove the staging directory and re-raises that error with its original class and context. If the final rename fails, Scaf attempts to remove staging and raises `ScafTransactionError` with the source and destination paths. If Scaf cannot remove staging after a failure, it reports the original error and prints the staging path; remove it manually. Scaf performs no managed destination write before the commit rename and never falls back to piecemeal copying. This guarantee does not claim to undo writes that an unsandboxed parent task makes outside staging.
 
 Some filesystems do not support an exclusive directory rename. Scaf reports this condition separately and tells the user to select a supported local filesystem. Scaf does not use an overwrite-capable fallback.
 
@@ -649,6 +651,7 @@ Scaf stores local state under `.scaf/`:
 
 ```text
 .scaf/
+├── .gitignore     # ignores the process lock and transaction journals
 ├── manifest.yml
 ├── lock.yml
 ├── state.json
@@ -659,6 +662,9 @@ Scaf stores local state under `.scaf/`:
 │   └── docker.yml
 └── transactions/  # present only while an update commit or recovery is pending
 ```
+
+Scaf writes `.scaf/.gitignore` on create. It is not a managed file or part
+of the state that updates reconcile.
 
 ### 10.1 `manifest.yml`
 
@@ -682,7 +688,7 @@ Stores per-managed-file metadata needed for update reconciliation, including:
 - owner kind
 - source children
 - SHA-256 hash over exact file bytes
-- file mode and executable bit
+- file mode and executable bit: as in Git, only owner execute permission is tracked. Mode is stored as `0o755` when executable and `0o644` otherwise. Older stored modes are normalized when read.
 - binary/text classification when needed
 
 ### 10.5 `transactions/`
@@ -739,10 +745,12 @@ If any requested ref cannot be resolved, Scaf raises `ScafResolveError` before r
 
 ### 11.3 Safe Update Rules
 
+Managed-file comparisons use exact content and only the executable bit as defined in §10.4. New files use the candidate's rendered mode subject to the process umask. Replacing an existing managed file preserves its live permission bits except for executable permissions: when the candidate becomes executable, set the execute bits corresponding to the live file's read bits; when the candidate is not executable, clear all execute bits. If both the live file and the candidate are executable, preserve the live execute bits. State records the installed executable bit.
+
 For each managed file:
 
-1. If current content and mode equal previous managed content and mode, replace with candidate and record candidate state.
-2. If current content and mode equal candidate but differ from previous, leave the file unchanged and record candidate as the new managed state.
+1. If current content and mode equal previous managed content and mode but differ from candidate, replace with candidate and record candidate state.
+2. If current content and mode equal candidate, leave the file unchanged and record candidate as the new managed state.
 3. If current differs from previous, but candidate equals previous, preserve current local edits. Retain the previous hash, mode, executable bit, and kind. Record the candidate owner and sources.
 4. If current, previous, and candidate are pairwise different, raise `ScafUpdateConflictError`.
 5. If the candidate deletes a managed file and current equals previous, delete it.
@@ -790,15 +798,15 @@ Supported to the extent Copier supports them during non-interactive rendering:
 
 Parent `_tasks`, if any, run once in the staged project after managed output and candidate `.scaf/` state are complete but before the create commit rename. They do not run during `scaf update` in v1.
 
-Copier 8.1 renders the task commands while the parent Worker is alive. Scaf then runs the finalized commands itself as ordinary subprocesses, with the invoking user's permissions, the staging root as their working directory, and `STAGE=task` in their environment. A string task runs through the shell; a list task runs as an argument list without a shell. Scaf does not sandbox them. Template authors must confine task writes to staging; writes to the destination by absolute path or to any other external path are unsupported and cannot be detected or rolled back reliably.
+Copier 8.1 renders the task commands while the parent Worker is alive. Scaf then runs the finalized commands itself as ordinary subprocesses, with the invoking user's permissions, the staging root as their working directory, and `STAGE=task` in their environment. A string task runs through the shell; a list task runs as an argument list without a shell. Scaf does not sandbox them. Task standard output and standard error go straight to the terminal so tasks can show progress and prompt; Scaf does not filter them. Scaf's own task errors name the authored command, never the rendered one, but anything the task or its shell prints is the template's responsibility. Template authors must not place secret answers in rendered task commands, because a failing shell can echo the command and other local users can see it in the process list; pass secrets through files or environment variables instead. Template authors must confine task writes to staging; writes to the destination by absolute path or to any other external path are unsupported and cannot be detected or rolled back reliably.
 
 Tasks run at the sibling staging path `.<destination-name>.scaf-*`, which Scaf renames to the destination only after tasks finish. A task must not write that absolute path into project files. For example, a virtual environment that a task creates records the staging path and breaks after the rename. Templates should leave such steps, for example `uv sync`, to a documented post-create step.
 
-Scaf renders parent files and parent task commands with Copier's `_folder_name` set to the final directory name: the `create` destination name, the project directory name during `update`, and `scaf-preview` during `preview`. `_copier_conf.dst_path` and any other absolute destination path are unsupported in parent templates and tasks, because they name a temporary directory.
+Scaf renders parent files with Copier's `_folder_name` set to the final directory name: the `create` destination name, the project directory name during `update`, and `scaf-preview` during `preview`. It renders parent task commands only during `create`, using the same destination name. `_copier_conf.dst_path` and any other absolute destination path are unsupported in parent templates and tasks, because they name a temporary directory.
 
 A task's in-staging file side effects are not added to managed state. A task-created file remains unmanaged, and a task modification to a managed file appears as a local modification during the first update. Tasks must not modify staged `.scaf/` metadata; Scaf checks it after tasks and raises `ScafTemplateError` if it changed.
 
-A non-zero exit, signal, or forbidden metadata change aborts create. At this process boundary, Scaf stops before later tasks or the commit rename, removes the staging directory, and raises `ScafTemplateError` with the task command and exit or signal details. External task side effects may remain; Scaf reports them when known but must not delete or rewrite paths it did not create through the staged pipeline.
+A non-zero exit, signal, or forbidden metadata change aborts create. At this process boundary, Scaf stops before later tasks or the commit rename, attempts to remove the staging directory, and raises `ScafTemplateError` with the task command and exit or signal details. If Scaf cannot remove staging after a failure, it reports the original error and prints the staging path; remove it manually. External task side effects may remain; Scaf reports them when known but must not delete or rewrite paths it did not create through the staged pipeline.
 
 ---
 
@@ -830,7 +838,7 @@ Scaf validates:
 8. `prefer.source` references a known child.
 9. `answers` keys reference real child questions where resolvable.
 10. Jinja in `answers` references only allowed variables.
-11. The parent and every child source resolve to stable Git commits; local working trees are clean.
+11. The parent and every child source resolve to stable Git commits; local working trees are clean, and a local Git parent must be at its repository root. `scaf validate` of a local parent path checks the parent as it is on disk, so it need not be clean or under Git (§14.3), but the root requirement still applies when it is under Git.
 12. Every explicit parent and child selector has an unambiguous branch, tag, or commit classification.
 13. The `create` destination does not already exist.
 14. The parent `copier.yaml` sets `_subdirectory: template`.
@@ -935,7 +943,11 @@ The single-template fallback preserves the current trusted Copier behavior. It e
 
 Legacy project-creation syntax remains an adapter to `scaf create`. Legacy failures now use exit code 2 instead of exit code 1. Scaf calls Copier in-process, so it turns Copier's user-facing errors into Scaf errors instead of tracebacks, in both modes. A Copier `UserMessageError` (for example an unsupported `_min_copier_version` or a missing `_jinja_extensions` module) or `UnsafeTemplateError`, and Ctrl-C during a prompt or render, raise `ScafTemplateError` with Copier's message. Ctrl-C gives the message `Execution stopped by user`, as Copier's own CLI does.
 
-The legacy `--upgrade` flag runs `uv tool install --force` from the Scaf `main` branch. The installer and `--upgrade` keep honoring `PREFERRED_BIN_FOLDER` by passing it to uv as `UV_TOOL_BIN_DIR`. The legacy `--uninstall` flag runs `uv tool uninstall scaf`. It also removes a pre-uv single-file installation from `${PREFERRED_BIN_FOLDER:-$HOME/.local/bin}/scaf` when present.
+An unhandled Ctrl-C at the CLI boundary prints `scaf: interrupted` to stderr
+and exits 130. Any pending update journal is recovered on the next `scaf status`
+or `scaf update` as described in §8.6.
+
+The legacy `--upgrade` flag runs `uv tool install --force` from the Scaf `main` branch. The installer and `--upgrade` keep honoring `PREFERRED_BIN_FOLDER` by passing it to uv as `UV_TOOL_BIN_DIR`. The legacy `--uninstall` flag checks `uv tool list` and runs `uv tool uninstall scaf` if Scaf is listed. It also removes a verified pre-uv single-file installation from `${PREFERRED_BIN_FOLDER:-$HOME/.local/bin}/scaf` when present.
 
 ### 14.2 `scaf preview`
 
@@ -982,7 +994,14 @@ All final paths have exactly one owner.
 
 Performs schema and static manifest validation.
 
-With network access, it may resolve child templates to validate child answer keys. With `--offline`, it validates only locally available information.
+What it checks depends on the form of `<parent-repo-or-path>`:
+
+- **Local path:** Scaf validates the parent exactly as it is on disk, including uncommitted, staged, and untracked changes. It does not select a tag or branch, and the parent does not have to be a clean Git working tree or a Git repository. This is the template author's check before committing. A relative child repository path resolves against the parent folder containing `scaf.yaml`.
+- **Remote Git URL** (including `git+` and `file://` locators): Scaf resolves the parent the way `scaf create` does with no `--vcs-ref`: the highest non-prerelease PEP 440-valid tag, or `HEAD` when there is none. This is the check of what users get.
+
+The report states what was checked: the local path and, when the parent is in a Git repository, its `HEAD` commit and whether the tree has uncommitted changes; or, for a remote URL, the selected ref and commit.
+
+Without `--offline`, Scaf also resolves every child source the way `create` does and validates child answer keys. `--offline` skips child resolution, validates only the local parent, and is an error for a remote URL.
 
 `scaf validate` does not guarantee render-time success. Use `scaf preview` to exercise rendering and conflict detection.
 
