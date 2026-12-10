@@ -113,7 +113,8 @@ commands or arguments; pass them through files or environment variables.
 Exclusive Compose create requires a local filesystem that supports no-replace
 `rename` of directories. If interrupted, it can leave a sibling directory named
 `.<destination-name>.scaf-*`. It is safe to remove that directory after no Scaf
-process is using it.
+process is using it. If Scaf cannot remove staging after a failure, it reports
+the original error and prints the staging path; remove it manually.
 
 ## Writing a Compose template
 

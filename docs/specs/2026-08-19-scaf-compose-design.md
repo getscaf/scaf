@@ -528,7 +528,7 @@ Scaf writes the journal to `.scaf/transactions/.<id>.tmp/` and atomically rename
 
 ### 8.6 Phase 6: Commit
 
-For `create`, Scaf renames the fully staged directory to the destination only after rendering, validation, state generation, and permitted parent tasks succeed. The same-filesystem directory rename is the commit point. If an earlier step fails, Scaf removes the staging directory and re-raises that error with its original class and context. If the final rename fails, Scaf removes staging and raises `ScafTransactionError` with the source and destination paths. Scaf performs no managed destination write before the commit rename and never falls back to piecemeal copying. This guarantee does not claim to undo writes that an unsandboxed parent task makes outside staging.
+For `create`, Scaf renames the fully staged directory to the destination only after rendering, validation, state generation, and permitted parent tasks succeed. The same-filesystem directory rename is the commit point. If an earlier step fails, Scaf attempts to remove the staging directory and re-raises that error with its original class and context. If the final rename fails, Scaf attempts to remove staging and raises `ScafTransactionError` with the source and destination paths. If Scaf cannot remove staging after a failure, it reports the original error and prints the staging path; remove it manually. Scaf performs no managed destination write before the commit rename and never falls back to piecemeal copying. This guarantee does not claim to undo writes that an unsandboxed parent task makes outside staging.
 
 Some filesystems do not support an exclusive directory rename. Scaf reports this condition separately and tells the user to select a supported local filesystem. Scaf does not use an overwrite-capable fallback.
 
@@ -806,7 +806,7 @@ Scaf renders parent files with Copier's `_folder_name` set to the final director
 
 A task's in-staging file side effects are not added to managed state. A task-created file remains unmanaged, and a task modification to a managed file appears as a local modification during the first update. Tasks must not modify staged `.scaf/` metadata; Scaf checks it after tasks and raises `ScafTemplateError` if it changed.
 
-A non-zero exit, signal, or forbidden metadata change aborts create. At this process boundary, Scaf stops before later tasks or the commit rename, removes the staging directory, and raises `ScafTemplateError` with the task command and exit or signal details. External task side effects may remain; Scaf reports them when known but must not delete or rewrite paths it did not create through the staged pipeline.
+A non-zero exit, signal, or forbidden metadata change aborts create. At this process boundary, Scaf stops before later tasks or the commit rename, attempts to remove the staging directory, and raises `ScafTemplateError` with the task command and exit or signal details. If Scaf cannot remove staging after a failure, it reports the original error and prints the staging path; remove it manually. External task side effects may remain; Scaf reports them when known but must not delete or rewrite paths it did not create through the staged pipeline.
 
 ---
 
