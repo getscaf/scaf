@@ -162,6 +162,39 @@ def test_invalid_rendered_path_names_authored_path_not_answer(tmp_path, role):
     assert not (tmp_path / "project").exists()
 
 
+@pytest.mark.usefixtures("isolate_git_config")
+@pytest.mark.parametrize("role", ["parent", "child"])
+@pytest.mark.parametrize("command", ["create", "preview"])
+def test_recursive_copier_default_has_a_safe_answer_error(tmp_path, role, command):
+    question = "items:\n  type: yaml\n  default: &a [1, *a]\n"
+    parent_config = "_subdirectory: template\n"
+    manifest = {}
+    owner = "Parent"
+    if role == "child":
+        child = create_copier_template(
+            tmp_path / "child", {}, {"copier.yaml": question}
+        )
+        manifest["dependencies"] = [{"name": "tool", "repo": str(child)}]
+        owner = "Child 'tool'"
+    else:
+        parent_config += question
+    parent = create_copier_template(
+        tmp_path / "parent",
+        {},
+        {"copier.yaml": parent_config, "scaf.yaml": yaml.safe_dump(manifest)},
+    )
+    dest = ["project"] if command == "create" else []
+    result = scaf(tmp_path, command, parent, *dest, "--defaults")
+    assert_safe_failure(
+        result,
+        "ScafAnswerError",
+        f"{owner} answer 'items'",
+        "recursive or too deeply nested",
+    )
+    assert "[1," not in result.stdout + result.stderr
+    assert not (tmp_path / "project").exists()
+
+
 @pytest.mark.parametrize("legacy", [False, True], ids=["create", "legacy-create"])
 def test_single_template_cast_failure_never_discloses_supplied_answer(tmp_path, legacy):
     parent = tmp_path / "single"

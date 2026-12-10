@@ -186,12 +186,19 @@ def storable_value(label: str, value: object) -> object:
 
 
 def storable_answers(
-    answers: Mapping[str, object], secret: frozenset[str]
+    answers: Mapping[str, object], secret: frozenset[str], *, owner: str = "Parent"
 ) -> dict[str, object]:
     if any(not isinstance(name, str) for name in answers):
         raise ScafAnswerError("Answer names must be strings.")
-    return {
-        str(name): storable_value(f"Answer {name!r}", value)
-        for name, value in answers.items()
-        if name not in secret
-    }
+    stored = {}
+    for name, value in answers.items():
+        if name in secret:
+            continue
+        label = f"{owner} answer {name!r}"
+        try:
+            stored[str(name)] = storable_value(label, value)
+        except RecursionError:
+            raise ScafAnswerError(
+                f"{label} cannot be stored: recursive or too deeply nested"
+            ) from None
+    return stored

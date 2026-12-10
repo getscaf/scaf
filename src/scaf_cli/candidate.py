@@ -400,7 +400,9 @@ def resolve_composition(
                 spec.name, source, supplied.values, typed_names=supplied.typed_names
             ) as child:
                 stored[spec.name] = storable_answers(
-                    child.answers, child.secret_questions | inherited
+                    child.answers,
+                    child.secret_questions | inherited,
+                    owner=f"Child {spec.name!r}",
                 )
                 selections.append((spec, source, child.answers))
 
