@@ -182,10 +182,19 @@ requires_mode_zero_repair = pytest.mark.skipif(
 )
 
 
-@requires_mode_zero_repair
-def test_create_cleans_mode_zero_directory_after_task_failure(
-    tmp_path, isolate_git_config, capsys
+@pytest.mark.skipif(os.geteuid() == 0, reason="root can open mode-0 directories")
+@pytest.mark.parametrize(
+    "repair",
+    [
+        pytest.param(True, marks=requires_mode_zero_repair, id="linux-repair"),
+        pytest.param(False, id="non-linux-fail-closed"),
+    ],
+)
+def test_create_handles_mode_zero_directory_after_task_failure(
+    tmp_path, isolate_git_config, monkeypatch, capsys, repair
 ):
+    if not repair:
+        monkeypatch.setattr(managed_paths, "sys", SimpleNamespace(platform="darwin"))
     source = create_copier_template(
         tmp_path / "parent",
         {
@@ -204,11 +213,19 @@ def test_create_cleans_mode_zero_directory_after_task_failure(
     destination = tmp_path / "project"
     try:
         assert main(["create", str(source), str(destination), "--defaults"]) == 2
-        error = capsys.readouterr().err
+        error, *notes = capsys.readouterr().err.splitlines()
         assert error.startswith("ScafTemplateError: Parent task 1 ")
-        assert "failed: exit status 4." in error
+        assert error.endswith("failed: exit status 4.")
         assert not destination.exists()
-        assert not list(tmp_path.glob(".project.scaf-*"))
+        leftovers = list(tmp_path.resolve().glob(".project.scaf-*"))
+        if repair:
+            assert not leftovers
+            assert not notes
+        else:
+            (leftover,) = leftovers
+            assert stat.S_IMODE((leftover / "blocked").stat().st_mode) == 0
+            (note,) = notes
+            assert note.startswith(f"Cannot remove staging directory '{leftover}': ")
     finally:
         for leftover in tmp_path.glob(".project.scaf-*/blocked"):
             leftover.chmod(0o700)
@@ -296,8 +313,9 @@ def test_unremovable_staging_reports_leftover_without_masking_render_error(tmp_p
     assert raised.value is error
     (leftover,) = tmp_path.glob(".project.scaf-*")
     assert leftover.is_symlink()
-    diagnostics = getattr(error, "__notes__", [str(error.__cause__)])
-    assert any(str(tmp_path.resolve() / leftover.name) in msg for msg in diagnostics)
+    assert any(
+        str(tmp_path.resolve() / leftover.name) in msg for msg in error.__notes__
+    )
     assert stat.S_IMODE(outside.stat().st_mode) == 0o555
     assert not destination.exists()
 
@@ -326,8 +344,7 @@ def test_cleanup_leaves_replacement_staging_directory_untouched(tmp_path):
         (leftover,) = leftovers
         assert stat.S_IMODE(leftover.stat().st_mode) == 0o555
         assert (leftover / "keep").read_bytes() == b"not staged"
-        diagnostics = getattr(error, "__notes__", [str(error.__cause__)])
-        assert any(str(leftover) in message for message in diagnostics)
+        assert any(str(leftover) in message for message in error.__notes__)
         assert not destination.exists()
     finally:
         for leftover in tmp_path.glob(".project.scaf-*"):
