@@ -19,6 +19,7 @@ from .manifest import (
     PreferRule,
     load_strict_yaml,
     parse_manifest,
+    yaml_error_detail,
     yaml_error_position,
 )
 from .ownership import Owner
@@ -442,18 +443,21 @@ def load_locked_project_state(project_root: Path) -> ProjectState:
     try:
         state = deserialize_project_state(read)
     except Exception as error:
-        # YAML parser messages/marks may embed input, and even schema errors
-        # can quote data. Only allow the exception type and numeric locations.
-        detail = error
-        while detail.__cause__ is not None:
-            detail = detail.__cause__
-        position = (
-            f":{detail.lineno}:{detail.colno}"
-            if isinstance(detail, json.JSONDecodeError)
-            else yaml_error_position(detail)
-        )
+        # Parser and schema errors can quote data. Report only safe details.
+        cause = error
+        while cause.__cause__ is not None:
+            cause = cause.__cause__
+        position = ""
+        detail = f" ({type(cause).__name__})"
+        if isinstance(cause, json.JSONDecodeError):
+            position = f":{cause.lineno}:{cause.colno}"
+        elif location.suffix == ".yml" and isinstance(
+            cause, (yaml.YAMLError, ValueError, OverflowError, RecursionError, KeyError)
+        ):
+            position = yaml_error_position(cause)
+            detail = f": {yaml_error_detail(cause)}"
         raise ScafValidationError(
-            f"{location}{position}: invalid project state ({type(detail).__name__})"
+            f"{location}{position}: invalid project state{detail}"
         ) from None
 
     requested = state.manifest["parent"]["requested_ref"]

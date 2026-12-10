@@ -588,8 +588,18 @@ def test_conflicts_prevent_any_file_or_state_change(tmp_path, monkeypatch, capsy
     [
         ("manifest.yml", None, "FileNotFoundError"),
         ("lock.yml", "schema_version: 99 # PRIVATE_INPUT\n", "ScafValidationError"),
-        ("answers/parent.yml", "token: @PRIVATE_INPUT\n", "ScannerError"),
-        ("answers/parent.yml", "token: !!bool PRIVATE_INPUT\n", "KeyError"),
+        ("answers/parent.yml", "token: @PRIVATE_INPUT\n", "invalid YAML (ScannerError)"),
+        ("answers/parent.yml", "token: !!bool PRIVATE_INPUT\n", "invalid YAML (KeyError)"),
+        (
+            "answers/parent.yml",
+            "token: &a [PRIVATE_INPUT, *a]\n",
+            "parent.yml: invalid project state: Recursive YAML alias",
+        ),
+        (
+            "answers/parent.yml",
+            "token: PRIVATE_INPUT\ntoken: other\n",
+            "parent.yml:2:1: invalid project state: Duplicate YAML key",
+        ),
         (
             "state.json",
             '{"schema_version":1,"files":[{"path":"PRIVATE_INPUT","owner":7}]}',
@@ -615,6 +625,7 @@ def test_invalid_state_errors_are_redacted_and_precede_resolution(
     error = capsys.readouterr().err
     assert error.startswith("ScafValidationError:") and str(path) in error
     assert diagnostic in error and "PRIVATE_INPUT" not in error
+    assert "_RecursiveYamlAlias" not in error and "_DuplicateYamlKey" not in error
     assert snapshot(project) == before
     assert not (project / ".scaf/transactions").exists()
 

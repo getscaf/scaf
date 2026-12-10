@@ -241,14 +241,24 @@ def test_preview_requires_compose_without_loading_a_single_template(
     ("payload", "question", "diagnostic"),
     [
         (
+            "token: &a [PRIVATE_SENTINEL, *a]\n",
+            {"type": "yaml"},
+            "answers.yml: invalid answers file: Recursive YAML alias",
+        ),
+        (
+            "token: PRIVATE_SENTINEL\ntoken: other\n",
+            {"type": "str"},
+            "answers.yml:2:1: invalid answers file: Duplicate YAML key",
+        ),
+        (
             "token: @PRIVATE_SENTINEL\n",
             {"type": "int"},
-            "answers.yml:1:8: invalid answers file (ScannerError)",
+            "answers.yml:1:8: invalid answers file: invalid YAML (ScannerError)",
         ),
         (
             "token: !PRIVATE_SENTINEL ignored\n",
             {"type": "int"},
-            "answers.yml:1:8: invalid answers file (ConstructorError)",
+            "answers.yml:1:8: invalid answers file: invalid YAML (ConstructorError)",
         ),
         (
             "token: PRIVATE_SENTINEL\n",
@@ -268,12 +278,12 @@ def test_preview_requires_compose_without_loading_a_single_template(
         (
             "token: !!bool PRIVATE_SENTINEL\n",
             {"type": "bool"},
-            "answers.yml: invalid answers file (KeyError)",
+            "answers.yml: invalid answers file: invalid YAML (KeyError)",
         ),
         (
             "token: !<tag:PRIVATE_SENTINEL,%FF> text\n",
             {"type": "str"},
-            "answers.yml:1:31: invalid answers file (ScannerError)",
+            "answers.yml:1:31: invalid answers file: invalid YAML (ScannerError)",
         ),
         (
             "token: PRIVATE_SENTINEL\n",

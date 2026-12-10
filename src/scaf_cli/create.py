@@ -21,7 +21,7 @@ from .candidate import (
 )
 from .copier_compat import Copier81Compatibility
 from .errors import ScafAnswerError, ScafTemplateError, ScafValidationError
-from .manifest import load_strict_yaml, yaml_error_position
+from .manifest import load_strict_yaml, yaml_error_detail, yaml_error_position
 from .sources import ResolutionWorkspace
 from .state_files import yaml_values_equal
 
@@ -43,12 +43,17 @@ def load_create_answers(
     if path is not None:
         try:
             text = path.read_text(encoding="utf-8")
+        except (OSError, UnicodeError) as error:
+            raise ScafAnswerError(
+                f"{path}: invalid answers file ({type(error).__name__})"
+            ) from None
+        try:
             loaded = load_strict_yaml(text)
         except Exception as error:
             # Parser diagnostics (including mark/problem text) may quote input.
             location = f"{path}{yaml_error_position(error)}"
             raise ScafAnswerError(
-                f"{location}: invalid answers file ({type(error).__name__})"
+                f"{location}: invalid answers file: {yaml_error_detail(error)}"
             ) from None
         if loaded is not None:
             if not isinstance(loaded, dict) or not all(

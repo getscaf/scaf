@@ -27,6 +27,10 @@ class _DuplicateYamlKey(ConstructorError):
     pass
 
 
+class _RecursiveYamlAlias(ValueError):
+    pass
+
+
 def yaml_error_position(error: Exception) -> str:
     for attribute in ("problem_mark", "context_mark"):
         mark = getattr(error, attribute, None)
@@ -35,8 +39,13 @@ def yaml_error_position(error: Exception) -> str:
     return ""
 
 
-class _RecursiveYamlAlias(ValueError):
-    pass
+def yaml_error_detail(error: Exception) -> str:
+    """Describe a YAML error without quoting any input."""
+    if isinstance(error, _RecursiveYamlAlias):
+        return "Recursive YAML alias"
+    if isinstance(error, _DuplicateYamlKey):
+        return "Duplicate YAML key"
+    return f"invalid YAML ({type(error).__name__})"
 
 
 def _check_yaml_cycles(value: object, active: set[int], seen: set[int]) -> None:
@@ -252,16 +261,9 @@ def parse_manifest(
         decoded = load_strict_yaml(text)
     except RecursionError as error:
         raise ScafValidationError(f"{location}: YAML nesting is too deep") from error
-    except _RecursiveYamlAlias as error:
-        raise ScafValidationError(f"{location}: Recursive YAML alias") from error
     except (yaml.YAMLError, ValueError, OverflowError) as error:
-        detail = (
-            "Duplicate YAML key"
-            if isinstance(error, _DuplicateYamlKey)
-            else f"invalid YAML ({type(error).__name__})"
-        )
         raise ScafValidationError(
-            f"{location}{yaml_error_position(error)}: {detail}"
+            f"{location}{yaml_error_position(error)}: {yaml_error_detail(error)}"
         ) from error
     data = _mapping(decoded, "scaf.yaml")
 
