@@ -588,8 +588,16 @@ def test_conflicts_prevent_any_file_or_state_change(tmp_path, monkeypatch, capsy
     [
         ("manifest.yml", None, "FileNotFoundError"),
         ("lock.yml", "schema_version: 99 # PRIVATE_INPUT\n", "ScafValidationError"),
-        ("answers/parent.yml", "token: @PRIVATE_INPUT\n", "invalid YAML (ScannerError)"),
-        ("answers/parent.yml", "token: !!bool PRIVATE_INPUT\n", "invalid YAML (KeyError)"),
+        (
+            "answers/parent.yml",
+            "token: @PRIVATE_INPUT\n",
+            "invalid YAML (ScannerError)",
+        ),
+        (
+            "answers/parent.yml",
+            "token: !!bool PRIVATE_INPUT\n",
+            "invalid YAML (KeyError)",
+        ),
         (
             "answers/parent.yml",
             "token: &a [PRIVATE_INPUT, *a]\n",
