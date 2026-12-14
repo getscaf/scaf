@@ -18,6 +18,7 @@ from .managed_paths import normalized_file_mode
 from .paths import (
     case_alias_groups,
     normalize_relative_path,
+    path_key,
     reserved_project_namespace,
 )
 from .state_files import ManagedFileState, ProjectState
@@ -124,18 +125,18 @@ def _mark_transitions(
     incoming: Mapping[str, ManagedFileState],
     conflicts: dict[str, str],
 ) -> None:
-    previous_folded = {path.casefold(): path for path in previous}
+    previous_folded = {path_key(path): path for path in previous}
     for new in incoming:
-        old = previous_folded.get(new.casefold())
+        old = previous_folded.get(path_key(new))
         if old is not None and old != new:
             reason = f"case-only rename from {old!r} to {new!r} is not supported; rename manually"
             conflicts.setdefault(old, reason)
             conflicts.setdefault(new, reason)
 
     for files, descendants in ((previous, incoming), (incoming, previous)):
-        folded = {path.casefold(): path for path in files}
+        folded = {path_key(path): path for path in files}
         for path in sorted(descendants):
-            parts = path.casefold().split("/")
+            parts = path_key(path).split("/")
             for length in range(1, len(parts)):
                 parent = folded.get("/".join(parts[:length]))
                 if parent is not None:

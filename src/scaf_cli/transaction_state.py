@@ -5,6 +5,7 @@ from dataclasses import asdict, dataclass
 import yaml
 
 from .errors import ScafTransactionError, ScafUpdateConflictError, ScafValidationError
+from .paths import path_key
 from .state_files import (
     ProjectState,
     deserialize_project_state,
@@ -197,7 +198,7 @@ class StateChanges:
                     )
 
     def restore(self, metadata: Directory, progress: Progress | None) -> None:
-        prior_spellings = {name.casefold(): name for name in self.previous.files}
+        prior_spellings = {path_key(name): name for name in self.previous.files}
         for name, scratch in self._paths(self.previous):
             path = metadata.path / name
             if progress is not None and not progress.needs_restore(path, scratch):
@@ -209,7 +210,7 @@ class StateChanges:
                     # Candidate-only spellings are removed before restoring
                     # prior files. An already-restored prior spelling is not
                     # a conflict, but is never an alias for the unlink.
-                    prior = prior_spellings.get(name.casefold())
+                    prior = prior_spellings.get(path_key(name))
                     restore_file(
                         parent,
                         basename,

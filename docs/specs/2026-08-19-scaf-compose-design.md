@@ -154,7 +154,7 @@ To match a literal `[` or `]` in a dependency glob, write `[[]` or `[]]`. For ex
 
 Therefore, `README.md` matches only the root-level file, `docs/*.md` matches Markdown files directly under root-level `docs/`, and `**/README.md` matches root-level and nested copies. Implementations may use any glob engine only if it reproduces these semantics; they must not expose the right-anchored suffix behavior of `pathlib.PurePath.match()`.
 
-Scaf preserves path case. Before staging, it groups final paths by `path.casefold()`. Distinct paths in one group raise `ScafConflictError` on every platform.
+Scaf preserves path spelling. Before staging, it compares path components using Unicode NFC normalization followed by case folding. Distinct spellings of the same component under the same directory raise `ScafConflictError` on every platform.
 
 ### 4.2 Minimum Scaf Version
 

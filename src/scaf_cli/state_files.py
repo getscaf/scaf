@@ -23,7 +23,7 @@ from .manifest import (
     yaml_error_position,
 )
 from .ownership import Owner
-from .paths import normalize_relative_path, reserved_project_namespace
+from .paths import normalize_relative_path, path_key, reserved_project_namespace
 from .project_lock import require_project_lock
 from .sources import VALID_REQUEST_KINDS, ResolvedSource, release_tag_version
 from .version import __version__
@@ -327,7 +327,7 @@ def _load_files(read: Callable[[str], str]) -> tuple[ManagedFileState, ...]:
         if not isinstance(row, dict):
             raise ScafValidationError("Expected file entry mapping in .scaf/state.json")
         path = managed_state_path(row.get("path"))
-        folded = path.casefold()
+        folded = path_key(path)
         if folded in paths:
             raise ScafValidationError(
                 f"Duplicate managed path {path!r} in .scaf/state.json"
@@ -362,7 +362,7 @@ def _load_files(read: Callable[[str], str]) -> tuple[ManagedFileState, ...]:
             )
         )
     for record in managed:
-        parts = record.path.casefold().split("/")
+        parts = path_key(record.path).split("/")
         for index in range(1, len(parts)):
             prefix = "/".join(parts[:index])
             if prefix in paths:

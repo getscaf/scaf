@@ -42,7 +42,7 @@ from .errors import (
 from .filters import register_builtin_filters
 from .managed_paths import claim_copy_destination, inspect_managed_path
 from .manifest import yaml_error_position
-from .paths import case_alias_groups, normalize_relative_path
+from .paths import case_alias_groups, normalize_relative_path, path_key
 
 
 def render_diagnostic(error: Exception, checkout: Path | None, fallback: str) -> str:
@@ -797,14 +797,14 @@ class Copier81Compatibility:
             for part in normalized.split("/"):
                 prefix = f"{prefix}/{part}" if prefix else part
                 earlier, earlier_source = rendered_prefixes.setdefault(
-                    prefix.casefold(), (prefix, active_source)
+                    path_key(prefix), (prefix, active_source)
                 )
                 if prefix != earlier and next(
                     case_alias_groups((earlier, prefix)), None
                 ):
                     # Report authored names, not answers interpolated into output paths.
                     raise ScafConflictError(
-                        "Rendered paths collide ignoring case: sources "
+                        "Rendered paths collide ignoring case and Unicode normalization: sources "
                         f"{earlier_source.as_posix()!r} and {active_source.as_posix()!r}."
                     )
             return output

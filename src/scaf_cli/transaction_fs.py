@@ -12,6 +12,7 @@ from typing import Literal
 
 from .errors import ScafTransactionError, ScafValidationError
 from .managed_paths import DIRECTORY_FLAGS, require_same_directory, rmdir_verified
+from .paths import path_key
 
 
 @dataclass(frozen=True)
@@ -64,12 +65,12 @@ def _require_no_case_alias(
     entries = os.listdir(parent_fd)
     if allow_exact and name in entries:
         return
-    folded = name.casefold()
+    folded = path_key(name)
     alias = min(
         (
             entry
             for entry in entries
-            if entry not in (name, alternate) and entry.casefold() == folded
+            if entry not in (name, alternate) and path_key(entry) == folded
         ),
         default=None,
     )

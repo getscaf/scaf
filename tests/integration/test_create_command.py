@@ -266,23 +266,28 @@ def test_create_child_only_parent_without_template_directory(
 
 
 @pytest.mark.parametrize("template_role", ["parent", "child"])
+@pytest.mark.parametrize(
+    "spellings", [("FOO", "foo"), ("caf\u00e9.txt", "cafe\u0301.txt")]
+)
 def test_create_rejects_rendered_case_aliases_with_identical_bytes(
-    parent, tmp_path, monkeypatch, capsys, template_role
+    parent, tmp_path, monkeypatch, capsys, template_role, spellings
 ):
-    files = {"{{ 'foo' | upper }}.jinja": "same", "{{ 'foo' }}.jinja": "same"}
+    config = dict(zip(("first", "second"), spellings))
+    files = {"{{ first }}.jinja": "same", "{{ second }}.jinja": "same"}
     if template_role == "parent":
         source = parent(
-            files={f"template/{path}": body for path, body in files.items()}
+            config=config,
+            files={f"template/{path}": body for path, body in files.items()},
         )
     else:
-        child = create_copier_template(tmp_path / "child", {}, files)
+        child = create_copier_template(tmp_path / "child", config, files)
         source = parent(dependencies=[{"name": "child", "repo": str(child)}])
 
     inspect = copier_compat.inspect_managed_path
 
     def case_insensitive_inspect(root, path):
-        if path in {"FOO", "foo"}:
-            for spelling in ("FOO", "foo"):
+        if path in spellings:
+            for spelling in spellings:
                 facts = inspect(root, spelling)
                 if facts.kind == "regular":
                     return facts
@@ -296,6 +301,36 @@ def test_create_rejects_rendered_case_aliases_with_identical_bytes(
         "ScafConflictError",
         "Rendered paths collide ignoring case",
     )
+    assert not destination.exists()
+
+
+@pytest.mark.parametrize("command", ["preview", "create"])
+def test_unicode_alias_between_parent_and_child_is_a_collision(
+    parent, tmp_path, capsys, command
+):
+    composed, decomposed = "caf\u00e9.txt", "cafe\u0301.txt"
+    child = create_copier_template(
+        tmp_path / "child", {"filename": decomposed}, {"{{ filename }}.jinja": "same"}
+    )
+    source = parent(
+        config={"filename": composed},
+        files={"template/{{ filename }}.jinja": "same"},
+        dependencies=[{"name": "child", "repo": str(child)}],
+    )
+    destination = tmp_path / "project"
+    if command == "preview":
+        assert main(["preview", str(source), "--defaults"]) == 0
+        report = capsys.readouterr().out
+        assert "Unresolved conflicts:" in report
+        assert "collide ignoring case" in report
+        assert composed in report and decomposed in report
+    else:
+        assert_cli_error(
+            capsys,
+            ["create", str(source), str(destination), "--defaults"],
+            "ScafConflictError",
+            "collide ignoring case",
+        )
     assert not destination.exists()
 
 

@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from typing import Literal
 
 from .errors import ScafTransactionError, ScafValidationError
-from .paths import normalize_relative_path, reserved_project_namespace
+from .paths import normalize_relative_path, path_key, reserved_project_namespace
 from .reconciliation import matches_managed
 from .state_files import is_integer
 from .transaction_fs import Directory, FileSnapshot
@@ -88,7 +88,7 @@ class Journal:
             parts = managed_path(op.path).split("/")
             for end in range(1, len(parts) + 1):
                 prefix = "/".join(parts[:end])
-                if prefix != prefixes.setdefault(prefix.casefold(), prefix):
+                if prefix != prefixes.setdefault(path_key(prefix), prefix):
                     raise ScafValidationError("Case-colliding operation paths.")
                 if end < len(parts) and op.kind == "write" and op.backup is None:
                     new_ancestors.add(prefix)

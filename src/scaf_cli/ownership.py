@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING, Literal
 from .errors import ScafConflictError, ScafValidationError
 from .inventory import FileRecord
 from .manifest import ComposeManifest, ComposeRule, ConcatRule, PreferRule
-from .paths import case_alias_groups, reserved_project_namespace
+from .paths import case_alias_groups, path_key, reserved_project_namespace
 
 if TYPE_CHECKING:
     from .copier_render import ChildRender
@@ -129,7 +129,7 @@ def _missing_rule(path: str, candidates: tuple[str, ...], parent: bool) -> str:
 def _structural_conflicts(paths: Iterable[str]) -> list[OwnershipConflict]:
     folded_paths = defaultdict(list)
     for path in sorted(paths):
-        folded_paths[path.casefold()].append(path)
+        folded_paths[path_key(path)].append(path)
 
     conflicts = []
     for spellings in case_alias_groups(paths):
@@ -139,7 +139,8 @@ def _structural_conflicts(paths: Iterable[str]) -> list[OwnershipConflict]:
             OwnershipConflict(
                 affected[0],
                 affected,
-                f"Final path components {names} collide ignoring case. Rename or exclude competing outputs.",
+                f"Final path components {names} collide ignoring case and Unicode normalization. "
+                "Rename or exclude competing outputs.",
             )
         )
     for folded, affected in folded_paths.items():
