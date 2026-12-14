@@ -13,7 +13,7 @@ from support.copier_templates import create_copier_template
 from support.git_repositories import commit_files, git, init_repository
 from support.transaction_projects import load_project_state
 
-from scaf_cli import copier_compat
+from scaf_cli import copier_compat, copier_render
 from scaf_cli.cli import main
 from scaf_cli.managed_paths import normalized_file_mode
 
@@ -340,6 +340,35 @@ def test_unicode_alias_between_parent_and_child_is_a_collision(
             "ScafConflictError",
             "collide ignoring case",
         )
+    assert not destination.exists()
+
+
+@pytest.mark.parametrize("template_role", ["parent", "child"])
+def test_create_rejects_answer_artifact_alias(
+    parent, tmp_path, monkeypatch, capsys, template_role
+):
+    artifact, alias = ".copier-answers.yml", ".COPIER-ANSWERS.YML"
+    if template_role == "parent":
+        source = parent(files={f"template/{alias}": "template output"})
+    else:
+        child = create_copier_template(
+            tmp_path / "child", {}, {alias: "template output"}
+        )
+        source = parent(dependencies=[{"name": "child", "repo": str(child)}])
+
+    inspect = copier_render.inspect_managed_path
+
+    def case_insensitive_inspect(root, path):
+        entry = inspect(root, path)
+        if path == artifact and entry.kind == "missing":
+            return inspect(root, alias)
+        return entry
+
+    monkeypatch.setattr(copier_render, "inspect_managed_path", case_insensitive_inspect)
+    destination = tmp_path / "project"
+    assert main(["create", str(source), str(destination), "--defaults"]) == 2
+    error = capsys.readouterr().err
+    assert "reserved answer artifact" in error and alias in error and artifact in error
     assert not destination.exists()
 
 

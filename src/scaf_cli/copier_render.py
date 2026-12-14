@@ -1,3 +1,5 @@
+import os
+import stat
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -8,9 +10,9 @@ from copier import Worker
 from .copier_compat import Copier81Compatibility, DeferredTask, render_diagnostic
 from .errors import ScafError, ScafTemplateError, ScafValidationError
 from .inventory import FileRecord, collect_files
-from .managed_paths import inspect_managed_path
+from .managed_paths import DIRECTORY_FLAGS, inspect_managed_path
 from .manifest import DependencySpec
-from .paths import normalize_relative_path
+from .paths import normalize_relative_path, path_key
 from .sources import ResolvedSource
 
 _CHILD_ANSWERS = ".scaf-child-answers.yml"
@@ -18,12 +20,33 @@ _PARENT_ANSWERS = ".scaf-parent-answers.yml"
 
 
 def _remove_answers_artifacts(root: Path, internal_name: str) -> None:
-    for path in (internal_name, ".copier-answers.yml"):
-        facts = inspect_managed_path(root, path)
-        if facts.kind == "regular":
-            facts.path.unlink()
-        elif facts.kind != "missing":
-            raise ScafValidationError(f"Invalid rendered path '{path}': {facts.kind}.")
+    artifacts = {
+        path_key(name): name for name in (internal_name, ".copier-answers.yml")
+    }
+    fd = os.open(root, DIRECTORY_FLAGS)
+    try:
+        names = set(os.listdir(fd))
+        for name in sorted(names):
+            reserved = artifacts.get(path_key(name))
+            if reserved is not None and reserved != name:
+                raise ScafValidationError(
+                    f"Rendered path {name!r} aliases reserved answer artifact {reserved!r}."
+                )
+        for name in artifacts.values():
+            if name not in names:
+                continue
+            if not stat.S_ISREG(os.lstat(name, dir_fd=fd).st_mode):
+                raise ScafValidationError(
+                    f"Invalid rendered path {name!r}: not a regular file."
+                )
+            # A successful lookup cannot prove the directory entry's spelling.
+            if name not in os.listdir(fd):
+                raise ScafValidationError(
+                    f"Answer artifact {name!r} changed spelling during cleanup."
+                )
+            os.unlink(name, dir_fd=fd)
+    finally:
+        os.close(fd)
 
 
 @dataclass(frozen=True)
