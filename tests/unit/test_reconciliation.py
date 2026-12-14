@@ -248,10 +248,12 @@ def test_symlinks_are_not_followed_even_to_identical_unmanaged_files(
     assert sentinel.read_bytes() == b"old"
 
 
-def test_fifo_and_socket_are_not_opened_as_files(tmp_path):
+def test_fifo_and_socket_are_not_opened_as_files(tmp_path, monkeypatch):
     os.mkfifo(tmp_path / "fifo")
+    monkeypatch.chdir(tmp_path)
     with socket.socket(socket.AF_UNIX) as sock:
-        sock.bind(str(tmp_path / "socket"))
+        # Keep sun_path short regardless of the length of pytest's base directory.
+        sock.bind("socket")
         candidate = _candidate((_entry("fifo"), b"old"), (_entry("socket"), b"old"))
         with pytest.raises(ScafUpdateConflictError) as error:
             plan_reconciliation(_previous(), tmp_path, *candidate)
