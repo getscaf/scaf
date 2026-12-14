@@ -10,7 +10,7 @@ from .reconciliation import matches_managed, read_snapshot
 from .recovery import recover_transactions
 from .reports import StatusReport
 from .state_files import load_locked_project_state
-from .transaction_fs import PathSpellingError
+from .transaction_fs import PathInspection, PathSpellingError
 
 
 def _source_summary(lock: Mapping[str, str]) -> dict[str, str]:
@@ -27,10 +27,14 @@ def status_project(project_root: Path) -> StatusReport:
         dependencies = state.manifest.get("dependencies", [])
         children = state.lock["children"]
         local_changes = []
+        inspection = PathInspection("spelling")
         for managed in state.files:  # Loaded in path order.
             try:
                 current = read_snapshot(
-                    project_root, managed.path, root_fd=project.root.fd
+                    project_root,
+                    managed.path,
+                    inspection=inspection,
+                    root_fd=project.root.fd,
                 )
             except PathSpellingError:
                 change = "modified locally"

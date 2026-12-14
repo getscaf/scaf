@@ -3,7 +3,7 @@
 import errno
 import os
 import stat
-from collections.abc import Iterator
+from collections.abc import Collection, Iterator
 from contextlib import ExitStack, contextmanager, nullcontext
 from dataclasses import dataclass, field
 from functools import partial
@@ -21,14 +21,18 @@ class FileSnapshot:
     mode: int
 
 
+def _same_snapshot(expected: os.stat_result, actual: os.stat_result) -> bool:
+    return (
+        os.path.samestat(expected, actual)
+        and actual.st_mode == expected.st_mode
+        and actual.st_size == expected.st_size
+        and actual.st_mtime_ns == expected.st_mtime_ns
+        and actual.st_ctime_ns == expected.st_ctime_ns
+    )
+
+
 def _check_file_unchanged(expected: os.stat_result, actual: os.stat_result) -> None:
-    if (
-        not os.path.samestat(expected, actual)
-        or actual.st_mode != expected.st_mode
-        or actual.st_size != expected.st_size
-        or actual.st_mtime_ns != expected.st_mtime_ns
-        or actual.st_ctime_ns != expected.st_ctime_ns
-    ):
+    if not _same_snapshot(expected, actual):
         raise ScafValidationError("Current file changed during inspection.")
 
 
@@ -60,14 +64,39 @@ class PathSpellingError(ScafValidationError):
 NameCheck = Literal["alias", "spelling", "exact"]
 
 
+@dataclass
+class PathInspection:
+    """Reuse a checked directory listing across one read-only managed scan."""
+
+    name_check: NameCheck
+    _listings: dict[Path, tuple[os.stat_result, dict[str, list[str]]]] = field(
+        default_factory=dict, init=False
+    )
+
+    def spellings(self, directory: "Directory", key: str) -> Collection[str]:
+        current = os.fstat(directory.fd)
+        if directory.path not in self._listings:
+            groups: dict[str, list[str]] = {}
+            for entry in os.listdir(directory.fd):
+                groups.setdefault(path_key(entry), []).append(entry)
+            self._listings[directory.path] = current, groups
+            current = os.fstat(directory.fd)
+        original, groups = self._listings[directory.path]
+        if not _same_snapshot(original, current):
+            raise ScafValidationError(
+                f"Directory {str(directory.path)!r} changed during inspection."
+            )
+        return groups.get(key, ())
+
+
 def _check_entry_name(
     parent_fd: int,
     name: str,
     check: NameCheck,
+    entries: Collection[str],
     *,
     alternate: str | None = None,
 ) -> bool:
-    entries = os.listdir(parent_fd)
     exact = name in entries
     if check == "exact" or (check == "spelling" and exact):
         return exact
@@ -146,7 +175,7 @@ def _unsafe_directory_kind(entry: os.stat_result) -> str:
 
 @contextmanager
 def open_project_root(
-    path: Path, *, inspection: NameCheck | None = None
+    path: Path, *, inspection: PathInspection | None = None
 ) -> Iterator["Directory"]:
     inspecting = inspection is not None
     if not inspecting:
@@ -232,7 +261,7 @@ class Directory:
     path: Path
     ancestor: "Directory | None" = None
     # Inspection reports the original errors instead of transaction diagnostics.
-    inspection: NameCheck | None = None
+    inspection: PathInspection | None = None
 
     def entry(self, name: str) -> os.stat_result | None:
         try:
@@ -333,7 +362,14 @@ class Directory:
     def check_name(
         self, name: str, name_check: NameCheck, *, alternate: str | None = None
     ) -> bool:
-        return _check_entry_name(self.fd, name, name_check, alternate=alternate)
+        entries = (
+            self.inspection.spellings(self, path_key(name))
+            if self.inspection is not None
+            else os.listdir(self.fd)
+        )
+        return _check_entry_name(
+            self.fd, name, name_check, entries, alternate=alternate
+        )
 
     def check_path_names(self, name: str, name_check: NameCheck) -> None:
         for directory in self.chain():
@@ -345,7 +381,7 @@ class Directory:
         directories = list(self.chain())
         directories.reverse()
         if self.inspection is not None:
-            self.check_path_names(name, self.inspection)
+            self.check_path_names(name, self.inspection.name_check)
         for ancestor, child in zip(directories, directories[1:]):
             ancestor.verify_child(child)
         if entry is not None:

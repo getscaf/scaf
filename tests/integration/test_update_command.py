@@ -110,6 +110,35 @@ def test_update_rejects_managed_path_with_unmanaged_spelling_sibling(
     assert main(["status"]) == 0
 
 
+@pytest.mark.parametrize("command", ["status", "update"])
+def test_managed_inspection_enumerates_each_directory_once(
+    tmp_path, monkeypatch, command
+):
+    files = {
+        f"{prefix}file-{i}": "contents" for prefix in ("", "nested/") for i in range(20)
+    }
+    parent = make_parent(tmp_path / "parent", files=files)
+    project = create_project(parent, monkeypatch)
+    directories = (project, project / "nested")
+    identities = {path: path.stat() for path in directories}
+    expected = {path.name: len(os.listdir(path)) for path in directories}
+    enumerated = dict.fromkeys(expected, 0)
+    listdir = os.listdir
+
+    def count_entries(fd):
+        names = listdir(fd)
+        if isinstance(fd, int):
+            entry = os.fstat(fd)
+            for path, identity in identities.items():
+                if os.path.samestat(entry, identity):
+                    enumerated[path.name] += len(names)
+        return names
+
+    monkeypatch.setattr(os, "listdir", count_entries)
+    assert main([command]) == 0
+    assert enumerated == expected
+
+
 @pytest.mark.parametrize(
     ("mutation", "path"), [("delete", "notes.txt"), ("write", "notes/file")]
 )

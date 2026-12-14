@@ -25,6 +25,7 @@ from .state_files import ManagedFileState, ProjectState
 from .transaction_fs import (
     Directory,
     FileSnapshot,
+    PathInspection,
     PathSpellingError,
     open_project_root,
 )
@@ -80,7 +81,7 @@ def matches_managed(snapshot: FileSnapshot, managed: ManagedFileState) -> bool:
 
 
 def read_snapshot(
-    root: Path, path: str, *, reject_siblings: bool = False, root_fd: int | None = None
+    root: Path, path: str, *, inspection: PathInspection, root_fd: int | None = None
 ) -> FileSnapshot | None:
     """Read a regular managed path, or return None for an absent one.
 
@@ -90,20 +91,18 @@ def read_snapshot(
     checked again before returning. This is not a lock for later operations.
     With a borrowed root_fd, the caller owns the descriptor and must verify
     that the named root still refers to it before using the result.
-    Require the recorded spelling at each component. Planning rejects aliases
-    even if the exact spelling also exists.
+    Share the inspection's directory listings and spelling policy across reads.
     """
     path = normalize_relative_path(path, "managed path")
     if reserved_project_namespace(path):
         raise ScafValidationError("Path targets reserved project metadata.")
-    inspection = "alias" if reject_siblings else "spelling"
     root_context = (
         open_project_root(root, inspection=inspection)
         if root_fd is None
         else nullcontext(Directory(root_fd, root, inspection=inspection))
     )
     with root_context as directory:
-        with directory.parent(path, name_check=inspection) as (parent, name):
+        with directory.parent(path, name_check=inspection.name_check) as (parent, name):
             return None if parent is None else parent.snapshot(name)
 
 
@@ -224,6 +223,8 @@ def plan_reconciliation(
     _mark_transitions(previous, result_files, conflicts)
 
     operations = []
+    # Unlike status, planning rejects aliases even when the exact name exists.
+    inspection = PathInspection("alias")
     for path in sorted(previous.keys() | result_files.keys()):
         if path in conflicts:
             continue
@@ -234,7 +235,7 @@ def plan_reconciliation(
         try:
             spelling_changed = False
             try:
-                current = read_snapshot(current_root, path, reject_siblings=True)
+                current = read_snapshot(current_root, path, inspection=inspection)
             except PathSpellingError:
                 if path not in previous:
                     raise
