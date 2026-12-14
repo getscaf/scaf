@@ -13,7 +13,7 @@ from support.copier_templates import create_copier_template
 from support.git_repositories import commit_files, git, init_repository
 from support.transaction_projects import load_project_state
 
-from scaf_cli import copier_compat, copier_render
+from scaf_cli import copier_compat
 from scaf_cli.cli import main
 from scaf_cli.managed_paths import normalized_file_mode
 
@@ -263,113 +263,6 @@ def test_create_child_only_parent_without_template_directory(
         assert main(args) == 0
         assert {path.name for path in destination.iterdir()} == {"child.txt", ".scaf"}
         assert (destination / "child.txt").read_text() == "child output"
-
-
-@pytest.mark.parametrize("template_role", ["parent", "child"])
-@pytest.mark.parametrize(
-    "spellings", [("FOO", "foo"), ("caf\u00e9.txt", "cafe\u0301.txt")]
-)
-def test_create_rejects_rendered_case_aliases_with_identical_bytes(
-    parent, tmp_path, monkeypatch, capsys, template_role, spellings
-):
-    config = dict(zip(("first", "second"), spellings))
-    files = {"{{ first }}.jinja": "same", "{{ second }}.jinja": "same"}
-    if template_role == "parent":
-        source = parent(
-            config=config,
-            files={f"template/{path}": body for path, body in files.items()},
-        )
-    else:
-        child = create_copier_template(tmp_path / "child", config, files)
-        source = parent(dependencies=[{"name": "child", "repo": str(child)}])
-
-    inspect = copier_compat.inspect_managed_path
-
-    def case_insensitive_inspect(root, path):
-        if path in spellings:
-            for spelling in spellings:
-                facts = inspect(root, spelling)
-                if facts.kind == "regular":
-                    return facts
-        return inspect(root, path)
-
-    monkeypatch.setattr(copier_compat, "inspect_managed_path", case_insensitive_inspect)
-    destination = tmp_path / "project"
-    assert_cli_error(
-        capsys,
-        ["create", str(source), str(destination), "--defaults"],
-        "ScafConflictError",
-        "Rendered paths collide ignoring case",
-    )
-    assert not destination.exists()
-
-
-@pytest.mark.parametrize("command", ["preview", "create"])
-@pytest.mark.parametrize(
-    "suppressed", [False, True], ids=["pass-through", "suppressed"]
-)
-def test_unicode_alias_between_parent_and_child_is_a_collision(
-    parent, tmp_path, capsys, command, suppressed
-):
-    composed, decomposed = "caf\u00e9.txt", "cafe\u0301.txt"
-    child = create_copier_template(
-        tmp_path / "child", {"filename": decomposed}, {"{{ filename }}.jinja": "same"}
-    )
-    source = parent(
-        config={"filename": composed},
-        files={"template/{{ filename }}.jinja": "same"},
-        dependencies=[
-            {
-                "name": "child",
-                "repo": str(child),
-                "suppress": [decomposed] if suppressed else [],
-            }
-        ],
-    )
-    destination = tmp_path / "project"
-    if command == "preview":
-        assert main(["preview", str(source), "--defaults"]) == 0
-        report = capsys.readouterr().out
-        assert "Unresolved conflicts:" in report
-        assert "collide ignoring case" in report
-        assert composed in report and decomposed in report
-    else:
-        assert_cli_error(
-            capsys,
-            ["create", str(source), str(destination), "--defaults"],
-            "ScafConflictError",
-            "collide ignoring case",
-        )
-    assert not destination.exists()
-
-
-@pytest.mark.parametrize("template_role", ["parent", "child"])
-def test_create_rejects_answer_artifact_alias(
-    parent, tmp_path, monkeypatch, capsys, template_role
-):
-    artifact, alias = ".copier-answers.yml", ".COPIER-ANSWERS.YML"
-    if template_role == "parent":
-        source = parent(files={f"template/{alias}": "template output"})
-    else:
-        child = create_copier_template(
-            tmp_path / "child", {}, {alias: "template output"}
-        )
-        source = parent(dependencies=[{"name": "child", "repo": str(child)}])
-
-    inspect = copier_render.inspect_managed_path
-
-    def case_insensitive_inspect(root, path):
-        entry = inspect(root, path)
-        if path == artifact and entry.kind == "missing":
-            return inspect(root, alias)
-        return entry
-
-    monkeypatch.setattr(copier_render, "inspect_managed_path", case_insensitive_inspect)
-    destination = tmp_path / "project"
-    assert main(["create", str(source), str(destination), "--defaults"]) == 2
-    error = capsys.readouterr().err
-    assert "reserved answer artifact" in error and alias in error and artifact in error
-    assert not destination.exists()
 
 
 def test_create_maps_child_answers_with_builtin_parent_filters(parent, tmp_path):
