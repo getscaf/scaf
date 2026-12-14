@@ -169,13 +169,11 @@ class StateChanges:
                     candidate = self.result.files.get(name)
                     if candidate is None:
                         parent.delete_file(
-                            basename, previous, progress=progress, exact_name=True
+                            basename, previous, progress=progress, name_check="spelling"
                         )
                     elif candidate == previous:
                         progress.record_parent(parent, basename)
-                        parent.expect_file(
-                            basename, previous, exact_name=True, check_case=True
-                        )
+                        parent.expect_file(basename, previous, name_check="alias")
                     else:
                         parent.expect_file(basename, previous)
                         parent.write(
@@ -194,7 +192,7 @@ class StateChanges:
                         raise ScafValidationError("Stored state ancestor is missing.")
                     progress.require_parent(parent, basename)
                     parent.expect_file(
-                        basename, self.result.files.get(name), exact_name=True
+                        basename, self.result.files.get(name), name_check="exact"
                     )
 
     def restore(self, metadata: Directory, progress: Progress | None) -> None:
@@ -218,6 +216,6 @@ class StateChanges:
                         self.result.files.get(name),
                         scratch,
                         progress,
-                        exact_name=True,
+                        name_check="alias",
                         alternate=prior.rsplit("/", 1)[-1] if prior else None,
                     )

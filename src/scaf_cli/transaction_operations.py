@@ -19,7 +19,7 @@ def apply_operation(
     root: Directory, identifier: str, op: Operation, progress: Progress
 ) -> None:
     with describe(f"{op.kind} managed path", root.path / op.path):
-        with root.parent(op.path, name_check=_name_check(op)) as (parent, name):
+        with root.parent(op.path, name_check="alias") as (parent, name):
             if parent is None:
                 raise ScafValidationError(
                     "Expected prepared parent directory is missing."
@@ -38,24 +38,34 @@ def apply_operation(
                     before=op.backup,
                 )
             else:
-                parent.delete_file(name, op.backup, progress=progress)
+                parent.delete_file(
+                    name, op.backup, progress=progress, name_check="alias"
+                )
 
 
 def verify_operation(root: Directory, op: Operation, progress: Progress) -> None:
     path = root.path / op.path
     with describe("verify applied managed path", path):
-        with root.parent(op.path, name_check=_name_check(op)) as (parent, name):
+        with root.parent(op.path, name_check="spelling", check_leaf=False) as (
+            parent,
+            name,
+        ):
             if parent is None:
                 raise ScafValidationError("Applied parent directory is missing.")
             progress.require_parent(parent, name)
             if op.kind == "mkdir":
+                parent.check_name(name, "spelling")
                 entry = require_kind(parent, name, is_directory=True)
                 if entry is None:
                     raise ScafValidationError("Created directory is missing.")
                 require_same_directory(progress.created[path], entry, name)
                 parent.verify_binding()
             else:
-                parent.expect_file(name, op.candidate)
+                parent.expect_file(
+                    name,
+                    op.candidate,
+                    name_check="exact" if op.kind == "delete" else "spelling",
+                )
 
 
 def check_restore_operation(
@@ -65,7 +75,10 @@ def check_restore_operation(
     if op.kind == "mkdir" or (progress is not None and path not in progress.mutated):
         return
     with describe("check rollback for managed path", path):
-        with root.parent(op.path, name_check=_name_check(op)) as (parent, name):
+        with root.parent(op.path, name_check=_name_check(op), check_leaf=False) as (
+            parent,
+            name,
+        ):
             if parent is None:
                 if op.backup is not None or progress is not None:
                     raise ScafValidationError("Managed ancestor is missing.")
@@ -73,7 +86,11 @@ def check_restore_operation(
             if progress is not None:
                 progress.require_parent(parent, name)
             parent.verify_binding()
-            require_restorable(parent.snapshot(name), op.backup, op.candidate)
+            current = parent.snapshot(name, name_check="exact")
+            require_restorable(current, op.backup, op.candidate)
+            if current is None and op.backup is not None:
+                # Restoring a deleted file will need to create its exact name.
+                parent.check_name(name, "spelling")
             parent.verify_binding()
 
 
@@ -87,7 +104,9 @@ def restore_operation(
     restore_target = progress is None or path in progress.mutated
     with describe("roll back managed path", path):
         with root.parent(
-            op.path, name_check=_name_check(op) if restore_target else None
+            op.path,
+            name_check=_name_check(op) if restore_target else None,
+            check_leaf=op.kind == "mkdir",
         ) as (
             parent,
             name,

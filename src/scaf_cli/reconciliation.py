@@ -80,7 +80,7 @@ def matches_managed(snapshot: FileSnapshot, managed: ManagedFileState) -> bool:
 
 
 def read_snapshot(
-    root: Path, path: str, *, new_path: bool = False, root_fd: int | None = None
+    root: Path, path: str, *, reject_siblings: bool = False, root_fd: int | None = None
 ) -> FileSnapshot | None:
     """Read a regular managed path, or return None for an absent one.
 
@@ -90,13 +90,13 @@ def read_snapshot(
     checked again before returning. This is not a lock for later operations.
     With a borrowed root_fd, the caller owns the descriptor and must verify
     that the named root still refers to it before using the result.
-    Require the recorded spelling at each component. For a newly managed
-    path, reject aliases even if the exact spelling also exists.
+    Require the recorded spelling at each component. Planning rejects aliases
+    even if the exact spelling also exists.
     """
     path = normalize_relative_path(path, "managed path")
     if reserved_project_namespace(path):
         raise ScafValidationError("Path targets reserved project metadata.")
-    inspection = "alias" if new_path else "spelling"
+    inspection = "alias" if reject_siblings else "spelling"
     root_context = (
         open_project_root(root, inspection=inspection)
         if root_fd is None
@@ -234,9 +234,7 @@ def plan_reconciliation(
         try:
             spelling_changed = False
             try:
-                current = read_snapshot(
-                    current_root, path, new_path=path not in previous
-                )
+                current = read_snapshot(current_root, path, reject_siblings=True)
             except PathSpellingError:
                 if path not in previous:
                     raise

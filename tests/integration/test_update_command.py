@@ -85,6 +85,31 @@ def test_case_only_local_rename_is_not_treated_as_unchanged(
     assert (project / "NOTES.txt").read_text() == "user notes"
 
 
+def test_update_rejects_managed_path_with_unmanaged_spelling_sibling(
+    tmp_path, monkeypatch, capsys
+):
+    parent = make_parent(tmp_path / "parent", files={"notes.txt": "managed notes"})
+    project = create_project(parent, monkeypatch)
+    sibling = project / "NOTES.txt"
+    try:
+        with sibling.open("x") as output:
+            output.write("unmanaged notes")
+    except FileExistsError:
+        pytest.skip("requires a case-sensitive project filesystem")
+    before = snapshot(project)
+    (parent / "template/notes.txt").unlink()
+    commit_files(parent, {"template/other": "candidate file"}, "Remove notes")
+
+    capsys.readouterr()
+    assert main(["update"]) == 2
+    error = capsys.readouterr().err
+    assert "ScafUpdateConflictError" in error
+    assert "'notes.txt'" in error and "'NOTES.txt'" in error
+    assert snapshot(project) == before
+    assert list((project / ".scaf").glob("transactions/*")) == []
+    assert main(["status"]) == 0
+
+
 @pytest.mark.parametrize(
     ("mutation", "path"), [("delete", "notes.txt"), ("write", "notes/file")]
 )

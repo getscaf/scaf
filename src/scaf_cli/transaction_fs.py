@@ -55,16 +55,22 @@ class PathSpellingError(ScafValidationError):
     """A path resolves to or collides with a differently spelled entry."""
 
 
-def _require_no_case_alias(
+# Unique names reject all aliases; spelling checks accept an exact match
+# alongside a separate sibling. Exact reads never resolve aliases.
+NameCheck = Literal["alias", "spelling", "exact"]
+
+
+def _check_entry_name(
     parent_fd: int,
     name: str,
+    check: NameCheck,
     *,
     alternate: str | None = None,
-    allow_exact: bool = False,
-) -> None:
+) -> bool:
     entries = os.listdir(parent_fd)
-    if allow_exact and name in entries:
-        return
+    exact = name in entries
+    if check == "exact" or (check == "spelling" and exact):
+        return exact
     folded = path_key(name)
     alias = min(
         (
@@ -75,16 +81,19 @@ def _require_no_case_alias(
         default=None,
     )
     if alias is not None:
-        raise PathSpellingError(
-            f"path component {name!r} collides with existing {alias!r}"
-        )
-    if name not in entries and alternate is None:
+        detail = f"path component {name!r} collides with existing {alias!r}"
+        if exact:
+            # Both entries exist; this is not a local rename of the exact one.
+            raise ScafValidationError(detail)
+        raise PathSpellingError(detail)
+    if not exact and alternate not in entries:
         # A filesystem's own name equivalence need not agree with ours.
         try:
             os.lstat(name, dir_fd=parent_fd)
         except FileNotFoundError:
-            return
+            return False
         raise PathSpellingError(f"path component {name!r} has no exact spelling")
+    return exact
 
 
 class FileOps:
@@ -129,11 +138,6 @@ def describe(action: str, path: Path) -> Iterator[None]:
         yield
     except (OSError, ScafValidationError, RecursionError) as error:
         raise ScafTransactionError(f"Cannot {action} {str(path)!r}: {error}") from None
-
-
-# New paths reject all aliases; managed paths may have an exact match alongside
-# a differently spelled entry on a case-sensitive filesystem.
-NameCheck = Literal["alias", "spelling"]
 
 
 def _unsafe_directory_kind(entry: os.stat_result) -> str:
@@ -303,7 +307,7 @@ class Directory:
 
     @contextmanager
     def parent(
-        self, path: str, *, name_check: NameCheck | None = None
+        self, path: str, *, name_check: NameCheck | None = None, check_leaf: bool = True
     ) -> Iterator[tuple["Directory | None", str]]:
         """Walk normalized components without following or accepting unsafe ancestors."""
         *parts, name = path.split("/")
@@ -319,12 +323,14 @@ class Directory:
                         parent._verify_inspected_path(part, None)
                     return
                 parent = child
-            if name_check is not None:
+            if name_check is not None and check_leaf:
                 parent.check_name(name, name_check)
             yield parent, name
 
-    def check_name(self, name: str, name_check: NameCheck) -> None:
-        _require_no_case_alias(self.fd, name, allow_exact=name_check == "spelling")
+    def check_name(
+        self, name: str, name_check: NameCheck, *, alternate: str | None = None
+    ) -> bool:
+        return _check_entry_name(self.fd, name, name_check, alternate=alternate)
 
     def check_path_names(self, name: str, name_check: NameCheck) -> None:
         for directory in self.chain():
@@ -344,11 +350,12 @@ class Directory:
         elif self.entry(name) is not None:
             raise ScafValidationError("Missing path appeared during inspection.")
 
-    def snapshot(self, name: str, *, exact_name: bool = False) -> FileSnapshot | None:
-        entry = self.entry(name)
-        if entry is not None and exact_name and name not in self.names():
-            # Case-insensitive filesystems may resolve a differently cased answer name.
+    def snapshot(
+        self, name: str, *, name_check: NameCheck | None = None
+    ) -> FileSnapshot | None:
+        if name_check is not None and not self.check_name(name, name_check):
             return None
+        entry = self.entry(name)
         result = None if entry is None else read_file_at(self.fd, name, entry)
         if self.inspection is not None:
             self._verify_inspected_path(name, entry)
@@ -359,14 +366,11 @@ class Directory:
         name: str,
         expected: FileSnapshot | None,
         *,
-        exact_name: bool = False,
-        check_case: bool = False,
+        name_check: NameCheck | None = None,
     ) -> None:
         self.verify_binding()
-        if self.snapshot(name, exact_name=exact_name) != expected:
+        if self.snapshot(name, name_check=name_check) != expected:
             raise ScafValidationError(f"Target {str(self.path / name)!r} changed.")
-        if check_case:
-            _require_no_case_alias(self.fd, name)
         self.verify_binding()
 
     def require_file(self, name: str) -> FileSnapshot:
@@ -417,7 +421,7 @@ class Directory:
         scratch: str | None = None,
         progress: Progress | None = None,
         before: FileSnapshot | None = None,
-        exact_name: bool = False,
+        name_check: NameCheck = "alias",
     ) -> None:
         """Create a new journal file, or durably replace a live file via its sibling."""
         path = self.path / name
@@ -444,13 +448,8 @@ class Directory:
                 os.close(fd)
         if scratch is not None:
             with describe("replace file", path):
-                self.expect_file(
-                    name,
-                    before,
-                    exact_name=exact_name,
-                    check_case=True,
-                )
-                self.check_path_names(name, "spelling")
+                self.expect_file(name, before, name_check=name_check)
+                self.check_path_names(name, name_check)
                 file_ops.replace(scratch, name, dir_fd=self.fd, path=path)
                 if progress is not None:
                     progress.mutated.add(path)
@@ -463,13 +462,13 @@ class Directory:
         before: FileSnapshot,
         *,
         progress: Progress | None = None,
-        exact_name: bool = False,
+        name_check: NameCheck = "spelling",
     ) -> None:
         with describe("delete file", self.path / name):
             if progress is not None:
                 progress.record_parent(self, name)
-            self.expect_file(name, before, exact_name=exact_name)
-            self.check_path_names(name, "spelling")
+            self.expect_file(name, before, name_check=name_check)
+            self.check_path_names(name, name_check)
             self.unlink(name, progress=progress)
 
     def unlink(self, name: str, *, progress: Progress | None = None) -> None:
@@ -558,7 +557,7 @@ def restore_file(
     scratch: str,
     progress: Progress | None,
     *,
-    exact_name: bool = False,
+    name_check: NameCheck = "spelling",
     alternate: str | None = None,
 ) -> None:
     """Undo only a recognizable after-state; never infer mutations in live rollback."""
@@ -569,8 +568,9 @@ def restore_file(
             if directory.path / name not in progress.mutated:
                 remove_scratch(directory, scratch, progress)
                 return
-        _require_no_case_alias(directory.fd, name, alternate=alternate)
-        current = directory.snapshot(name, exact_name=exact_name)
+        if name_check == "alias":
+            directory.check_name(name, name_check, alternate=alternate)
+        current = directory.snapshot(name, name_check="exact")
         require_restorable(current, before, after)
         remove_scratch(directory, scratch, progress)
         if current == before:
@@ -578,12 +578,12 @@ def restore_file(
             # directory update was not yet durable.
             directory.sync()
         elif before is None:
-            directory.delete_file(name, after, exact_name=exact_name)
+            directory.delete_file(name, after, name_check=name_check)
         else:
             directory.write(
                 name,
                 before,
                 scratch=scratch,
                 before=after,
-                exact_name=exact_name,
+                name_check=name_check,
             )
