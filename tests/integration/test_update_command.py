@@ -158,29 +158,62 @@ def test_case_only_local_rename_is_not_treated_as_unchanged(
     assert (project / "NOTES.txt").read_text() == "user notes"
 
 
-def test_update_rejects_managed_path_with_unmanaged_spelling_sibling(
-    tmp_path, monkeypatch, capsys
+@pytest.mark.parametrize("action", ["status", "state-only", "keep", "write", "delete"])
+@pytest.mark.parametrize(
+    "names", [("notes.txt", "NOTES.txt"), ("café.txt", "cafe\u0301.txt")]
+)
+def test_managed_path_with_unmanaged_spelling_sibling(
+    tmp_path, monkeypatch, capsys, action, names
 ):
-    parent = make_parent(tmp_path / "parent", files={"notes.txt": "managed notes"})
+    name, alias = names
+    parent = make_parent(tmp_path / "parent", files={name: "managed notes"})
     project = create_project(parent, monkeypatch)
-    sibling = project / "NOTES.txt"
+    managed = project / name
+    sibling = project / alias
     try:
         with sibling.open("x") as output:
             output.write("unmanaged notes")
     except FileExistsError:
-        pytest.skip("requires a case-sensitive project filesystem")
-    before = snapshot(project)
-    (parent / "template/notes.txt").unlink()
-    commit_files(parent, {"template/other": "candidate file"}, "Remove notes")
+        pytest.skip("requires a filesystem that stores both spellings separately")
 
     capsys.readouterr()
-    assert main(["update"]) == 2
-    error = capsys.readouterr().err
-    assert "ScafUpdateConflictError" in error
-    assert "'notes.txt'" in error and "'NOTES.txt'" in error
-    assert snapshot(project) == before
-    assert list((project / ".scaf").glob("transactions/*")) == []
-    assert main(["status"]) == 0
+    if action == "status":
+        assert main(["status"]) == 0
+        local = capsys.readouterr().out.split(
+            "Local changes (potential update conflicts):\n"
+        )[1]
+        assert f"{name!r}: ambiguous with unmanaged sibling {alias!r}" in local
+        return
+
+    if action == "keep":
+        managed.write_text("local edits")
+    before = snapshot(project)
+    paths_before = [(path.stat(), path.read_bytes()) for path in (managed, sibling)]
+    changes = {"template/00-other": "candidate file"}
+    if action == "delete":
+        (parent / "template" / name).unlink()
+    elif action == "write":
+        changes[f"template/{name}"] = "candidate notes"
+    commit_files(parent, changes, "Update template")
+
+    if action in {"state-only", "keep"}:
+        assert main(["update"]) == 0
+        assert (project / "00-other").read_text() == "candidate file"
+        for path, (previous_stat, previous_bytes) in zip(
+            (managed, sibling), paths_before
+        ):
+            current_stat = path.stat()
+            assert os.path.samestat(current_stat, previous_stat)
+            assert current_stat.st_mtime_ns == previous_stat.st_mtime_ns
+            assert current_stat.st_mode == previous_stat.st_mode
+            assert path.read_bytes() == previous_bytes
+    else:
+        assert main(["update"]) == 2
+        error = capsys.readouterr().err
+        assert "ScafUpdateConflictError" in error
+        assert repr(name) in error and repr(alias) in error
+        assert snapshot(project) == before
+        assert not (project / ".scaf/transactions").exists()
 
 
 @pytest.mark.parametrize("command", ["status", "update"])

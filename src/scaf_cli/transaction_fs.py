@@ -60,6 +60,14 @@ class PathSpellingError(ScafValidationError):
     """A path resolves to or collides with a differently spelled entry."""
 
 
+class PathSiblingError(ScafValidationError):
+    """A differently spelled sibling exists alongside the exact entry."""
+
+    def __init__(self, name: str, sibling: str):
+        self.sibling = sibling
+        super().__init__(f"path component {name!r} collides with existing {sibling!r}")
+
+
 # Unique names reject all aliases; spelling checks accept an exact match
 # alongside a separate sibling. A filesystem-normalized spelling of the same
 # entry also counts as exact; case-only differences never do.
@@ -70,7 +78,6 @@ NameCheck = Literal["alias", "spelling", "exact"]
 class PathInspection:
     """Reuse a checked directory listing across one read-only managed scan."""
 
-    name_check: NameCheck
     _listings: dict[Path, tuple[os.stat_result, dict[str, list[str]]]] = field(
         default_factory=dict, init=False
     )
@@ -118,11 +125,12 @@ def _check_entry_name(
         default=None,
     )
     if alias is not None:
-        detail = f"path component {name!r} collides with existing {alias!r}"
         if exact:
             # Both entries exist; this is not a local rename of the exact one.
-            raise ScafValidationError(detail)
-        raise PathSpellingError(detail)
+            raise PathSiblingError(name, alias)
+        raise PathSpellingError(
+            f"path component {name!r} collides with existing {alias!r}"
+        )
     if not exact and alternate not in entries:
         # A filesystem's own name equivalence need not agree with ours.
         try:
@@ -377,7 +385,7 @@ class Directory:
                 if child is None:
                     yield None, name
                     if self.inspection is not None:
-                        parent._verify_inspected_path(part, None)
+                        parent._verify_inspected_path(part, None, name_check)
                     return
                 parent = child
             if name_check is not None and check_leaf:
@@ -402,11 +410,13 @@ class Directory:
                 directory.ancestor.check_name(directory.path.name, name_check)
         self.check_name(name, name_check)
 
-    def _verify_inspected_path(self, name: str, entry: os.stat_result | None) -> None:
+    def _verify_inspected_path(
+        self, name: str, entry: os.stat_result | None, name_check: NameCheck | None
+    ) -> None:
         directories = list(self.chain())
         directories.reverse()
-        if self.inspection is not None:
-            self.check_path_names(name, self.inspection.name_check)
+        if name_check is not None:
+            self.check_path_names(name, name_check)
         for ancestor, child in zip(directories, directories[1:]):
             ancestor.verify_child(child)
         if entry is not None:
@@ -417,12 +427,14 @@ class Directory:
     def snapshot(
         self, name: str, *, name_check: NameCheck | None = None
     ) -> FileSnapshot | None:
-        if name_check is not None and not self.check_name(name, name_check):
-            return None
-        entry = self.entry(name)
+        entry = (
+            None
+            if name_check is not None and not self.check_name(name, name_check)
+            else self.entry(name)
+        )
         result = None if entry is None else read_file_at(self.fd, name, entry)
         if self.inspection is not None:
-            self._verify_inspected_path(name, entry)
+            self._verify_inspected_path(name, entry, name_check)
         return result
 
     def expect_file(

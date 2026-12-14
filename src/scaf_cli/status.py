@@ -10,7 +10,7 @@ from .reconciliation import matches_managed, read_snapshot
 from .recovery import recover_transactions
 from .reports import StatusReport
 from .state_files import load_locked_project_state
-from .transaction_fs import PathInspection, PathSpellingError
+from .transaction_fs import PathInspection, PathSiblingError, PathSpellingError
 
 
 def _source_summary(lock: Mapping[str, str]) -> dict[str, str]:
@@ -27,7 +27,7 @@ def status_project(project_root: Path) -> StatusReport:
         dependencies = state.manifest.get("dependencies", [])
         children = state.lock["children"]
         local_changes = []
-        inspection = PathInspection("spelling")
+        inspection = PathInspection()
         for managed in state.files:  # Loaded in path order.
             try:
                 current = read_snapshot(
@@ -36,6 +36,8 @@ def status_project(project_root: Path) -> StatusReport:
                     inspection=inspection,
                     root_fd=project.root.fd,
                 )
+            except PathSiblingError as error:
+                change = f"ambiguous with unmanaged sibling {error.sibling!r}"
             except PathSpellingError:
                 change = "modified locally"
             except (ScafValidationError, OSError):

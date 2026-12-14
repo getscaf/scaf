@@ -25,7 +25,9 @@ from .state_files import ManagedFileState, ProjectState
 from .transaction_fs import (
     Directory,
     FileSnapshot,
+    NameCheck,
     PathInspection,
+    PathSiblingError,
     PathSpellingError,
     open_project_root,
 )
@@ -81,7 +83,12 @@ def matches_managed(snapshot: FileSnapshot, managed: ManagedFileState) -> bool:
 
 
 def read_snapshot(
-    root: Path, path: str, *, inspection: PathInspection, root_fd: int | None = None
+    root: Path,
+    path: str,
+    *,
+    inspection: PathInspection,
+    name_check: NameCheck = "alias",
+    root_fd: int | None = None,
 ) -> FileSnapshot | None:
     """Read a regular managed path, or return None for an absent one.
 
@@ -91,7 +98,7 @@ def read_snapshot(
     checked again before returning. This is not a lock for later operations.
     With a borrowed root_fd, the caller owns the descriptor and must verify
     that the named root still refers to it before using the result.
-    Share the inspection's directory listings and spelling policy across reads.
+    Share the inspection's directory listings across reads.
     """
     path = normalize_relative_path(path, "managed path")
     if reserved_project_namespace(path):
@@ -102,8 +109,13 @@ def read_snapshot(
         else nullcontext(Directory(root_fd, root, inspection=inspection))
     )
     with root_context as directory:
-        with directory.parent(path, name_check=inspection.name_check) as (parent, name):
-            return None if parent is None else parent.snapshot(name)
+        with directory.parent(path, name_check=name_check, check_leaf=False) as (
+            parent,
+            name,
+        ):
+            return (
+                None if parent is None else parent.snapshot(name, name_check=name_check)
+            )
 
 
 def _mark_candidate_case_collisions(
@@ -223,8 +235,7 @@ def plan_reconciliation(
     _mark_transitions(previous, result_files, conflicts)
 
     operations = []
-    # Unlike status, planning rejects aliases even when the exact name exists.
-    inspection = PathInspection("alias")
+    inspection = PathInspection()
     for path in sorted(previous.keys() | result_files.keys()):
         if path in conflicts:
             continue
@@ -234,8 +245,18 @@ def plan_reconciliation(
         )
         try:
             spelling_changed = False
+            sibling = None
             try:
-                current = read_snapshot(current_root, path, inspection=inspection)
+                try:
+                    current = read_snapshot(current_root, path, inspection=inspection)
+                except PathSiblingError as error:
+                    if path not in previous:
+                        raise
+                    # Read only the exact entry to see whether we can leave it alone.
+                    sibling = error
+                    current = read_snapshot(
+                        current_root, path, inspection=inspection, name_check="spelling"
+                    )
             except PathSpellingError:
                 if path not in previous:
                     raise
@@ -251,6 +272,10 @@ def plan_reconciliation(
                 result_files.get(path),
                 spelling_changed=spelling_changed,
             )
+            if sibling is not None and not isinstance(
+                operation, (KeepOperation, StateOnlyOperation)
+            ):
+                raise sibling
         except ScafValidationError as error:
             conflicts[path] = "\\n".join(str(error).splitlines())
         except OSError:
