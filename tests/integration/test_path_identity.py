@@ -1,8 +1,10 @@
+import os
+
 import pytest
 from support.copier_templates import create_copier_template
 from support.update_projects import make_parent
 
-from scaf_cli import copier_compat, copier_render
+from scaf_cli import copier_compat
 from scaf_cli.cli import main
 
 pytestmark = [
@@ -100,25 +102,40 @@ def test_create_rejects_answer_artifact_alias(
     tmp_path, monkeypatch, capsys, template_role
 ):
     artifact, alias = ".copier-answers.yml", ".COPIER-ANSWERS.YML"
+    rendered = ".Copier-Answers.yml"
+    files = {rendered: "template output"}
     if template_role == "parent":
-        source = make_parent(tmp_path / "parent", files={alias: "template output"})
+        source = make_parent(tmp_path / "parent", files=files)
     else:
-        child = create_copier_template(
-            tmp_path / "child", {}, {alias: "template output"}
-        )
+        child = create_copier_template(tmp_path / "child", {}, files)
         source = make_parent(
             tmp_path / "parent",
             manifest={"dependencies": [{"name": "child", "repo": str(child)}]},
         )
 
-    inspect = copier_render.inspect_managed_path
+    listdir, lstat = os.listdir, os.lstat
 
-    def case_insensitive_inspect(root, path):
-        entry = inspect(root, path)
-        if path == artifact and entry.kind == "missing":
-            return inspect(root, alias)
-        return entry
+    def list_names(fd):
+        names = listdir(fd)
+        if isinstance(fd, int) and rendered in names:
+            # The filesystem lists one spelling, but either lookup finds that inode.
+            assert os.path.samestat(
+                os.lstat(artifact, dir_fd=fd), os.lstat(alias, dir_fd=fd)
+            )
+            return [alias if name == rendered else name for name in names]
+        return names
 
-    monkeypatch.setattr(copier_render, "inspect_managed_path", case_insensitive_inspect)
+    def stat_name(name, *, dir_fd=None):
+        if (
+            dir_fd is not None
+            and isinstance(name, str)
+            and name.casefold() == artifact
+            and rendered in listdir(dir_fd)
+        ):
+            name = rendered
+        return lstat(name, dir_fd=dir_fd)
+
+    monkeypatch.setattr(os, "listdir", list_names)
+    monkeypatch.setattr(os, "lstat", stat_name)
     error = _create_error(capsys, source, tmp_path / "project")
-    assert "reserved answer artifact" in error and alias in error and artifact in error
+    assert f"{alias!r} aliases reserved answer artifact {artifact!r}" in error
