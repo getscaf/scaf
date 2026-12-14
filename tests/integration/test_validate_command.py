@@ -1,3 +1,4 @@
+import re
 import sys
 import tempfile
 
@@ -33,27 +34,55 @@ def forbidden(*args, **kwargs):
     pytest.fail("Static validation attempted a forbidden operation")
 
 
-@pytest.mark.parametrize("command", ["offline validation", "create"])
-def test_manifest_parser_key_error_does_not_reveal_scalar(
-    tmp_path, isolate_git_config, capsys, command
+@pytest.mark.parametrize(
+    ("location", "command"),
+    [
+        ("manifest", "validate"),
+        ("manifest", "create"),
+        ("parent", "validate"),
+        ("parent", "create"),
+        ("child", "validate"),
+    ],
+)
+@pytest.mark.parametrize(
+    ("tag", "error_type"), [("bool", "KeyError"), ("timestamp", "AttributeError")]
+)
+def test_yaml_constructor_errors_do_not_reveal_scalars(
+    tmp_path, isolate_git_config, capsys, command, location, tag, error_type
 ):
-    secret = "private-manifest-boolean"
+    value = "x" if tag == "timestamp" else "private-config-value"
+    scalar = f"!!{tag} {value}"
+    files = {"scaf.yaml": "{}\n", "template/file": "contents"}
+    if location == "manifest":
+        files["scaf.yaml"] = f"compose: {scalar}\n"
+    elif location == "parent":
+        files["copier.yaml"] = f"_subdirectory: template\nquestion: {scalar}\n"
+    else:
+        create_copier_template(
+            tmp_path / "child", {}, {"copier.yaml": f"question: {scalar}\n"}
+        )
+        files["scaf.yaml"] = "dependencies:\n  - name: child\n    repo: ../child\n"
     source = create_copier_template(
         tmp_path / "parent",
         {"_subdirectory": "template"},
-        {"scaf.yaml": f"compose: !!bool {secret}\n", "template/file": "contents"},
+        files,
     )
     destination = tmp_path / "project"
-    args = (
-        ["validate", str(source), "--offline"]
-        if command == "offline validation"
-        else ["create", str(source), str(destination), "--defaults"]
-    )
+    if command == "create":
+        args = ["create", str(source), str(destination), "--defaults"]
+    else:
+        args = ["validate", str(source)]
+        if location != "child":
+            args.append("--offline")
 
     assert main(args) == 2
     out, err = capsys.readouterr()
-    assert "ScafValidationError:" in err and "invalid YAML (KeyError)" in err
-    assert secret not in out + err and "Traceback" not in err
+    filename = "scaf.yaml" if location == "manifest" else "copier.yaml"
+    detail = "invalid YAML" if location == "manifest" else "invalid Copier YAML"
+    assert "ScafValidationError:" in err and f"{detail} ({error_type})" in err
+    assert filename in err
+    assert not re.search(rf"\b{re.escape(value)}\b", out + err)
+    assert "Traceback" not in out + err
     assert not destination.exists()
 
 

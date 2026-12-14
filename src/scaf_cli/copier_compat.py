@@ -156,10 +156,12 @@ def _load_confined_config(config_path: Path, quiet: bool = False) -> dict:
                 f"Copier config {config_path} is outside its source root."
             )
         config = load_template_config(config_path, quiet=quiet)
-    except (yaml.YAMLError, ValueError, OverflowError, RecursionError) as error:
+    except ScafError:
+        raise
+    except Exception as error:
         raise ScafValidationError(
             f"{config_path}{yaml_error_position(error)}: invalid Copier YAML ({type(error).__name__})"
-        ) from error
+        ) from None
     finally:
         template.YamlIncludeConstructor = original
     for key in config:

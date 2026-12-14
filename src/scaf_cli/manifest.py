@@ -10,7 +10,7 @@ from yaml.constructor import ConstructorError
 from yaml.error import Mark
 from yaml.nodes import MappingNode
 
-from .errors import ScafValidationError
+from .errors import ScafError, ScafValidationError
 from .paths import RootGlob, normalize_relative_path, reserved_project_namespace
 from .versioning import require_minimum_version
 
@@ -259,12 +259,15 @@ def parse_manifest(
 ) -> ComposeManifest:
     try:
         decoded = load_strict_yaml(text)
-    except RecursionError as error:
-        raise ScafValidationError(f"{location}: YAML nesting is too deep") from error
-    except (yaml.YAMLError, KeyError, ValueError, OverflowError) as error:
+    except ScafError:
+        raise
+    except RecursionError:
+        raise ScafValidationError(f"{location}: YAML nesting is too deep") from None
+    except Exception as error:
+        # PyYAML constructors can raise ordinary exceptions that quote scalars.
         raise ScafValidationError(
             f"{location}{yaml_error_position(error)}: {yaml_error_detail(error)}"
-        ) from error
+        ) from None
     data = _mapping(decoded, "scaf.yaml")
 
     minimum = data.get("_min_scaf_version")
