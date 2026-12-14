@@ -261,7 +261,7 @@ def parse_manifest(
         decoded = load_strict_yaml(text)
     except RecursionError as error:
         raise ScafValidationError(f"{location}: YAML nesting is too deep") from error
-    except (yaml.YAMLError, ValueError, OverflowError) as error:
+    except (yaml.YAMLError, KeyError, ValueError, OverflowError) as error:
         raise ScafValidationError(
             f"{location}{yaml_error_position(error)}: {yaml_error_detail(error)}"
         ) from error

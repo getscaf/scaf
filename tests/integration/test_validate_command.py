@@ -33,6 +33,30 @@ def forbidden(*args, **kwargs):
     pytest.fail("Static validation attempted a forbidden operation")
 
 
+@pytest.mark.parametrize("command", ["offline validation", "create"])
+def test_manifest_parser_key_error_does_not_reveal_scalar(
+    tmp_path, isolate_git_config, capsys, command
+):
+    secret = "private-manifest-boolean"
+    source = create_copier_template(
+        tmp_path / "parent",
+        {"_subdirectory": "template"},
+        {"scaf.yaml": f"compose: !!bool {secret}\n", "template/file": "contents"},
+    )
+    destination = tmp_path / "project"
+    args = (
+        ["validate", str(source), "--offline"]
+        if command == "offline validation"
+        else ["create", str(source), str(destination), "--defaults"]
+    )
+
+    assert main(args) == 2
+    out, err = capsys.readouterr()
+    assert "ScafValidationError:" in err and "invalid YAML (KeyError)" in err
+    assert secret not in out + err and "Traceback" not in err
+    assert not destination.exists()
+
+
 @pytest.fixture(autouse=True)
 def no_prompt_render_or_tasks(monkeypatch):
     monkeypatch.setattr(copier_compat, "unsafe_prompt", forbidden)
