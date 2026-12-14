@@ -14,7 +14,7 @@ from support.git_repositories import commit_files, create_tag, git
 from support.transaction_projects import load_project_state, snapshot
 from support.update_projects import create_project, fail_if_called, make_parent
 
-from scaf_cli import transactions
+from scaf_cli import transaction_fs, transactions
 from scaf_cli.cli import main
 from scaf_cli.git_client import GitClient
 
@@ -210,6 +210,36 @@ def test_managed_inspection_enumerates_each_directory_once(
     monkeypatch.setattr(os, "listdir", count_entries)
     assert main([command]) == 0
     assert enumerated == expected
+
+
+@pytest.mark.parametrize("command", ["status", "update"])
+def test_managed_inspection_refreshes_listing_after_unrelated_file_appears(
+    tmp_path, monkeypatch, capsys, command
+):
+    parent = make_parent(
+        tmp_path / "parent", files={"first.txt": "first", "second.txt": "second"}
+    )
+    project = create_project(parent, monkeypatch)
+    unrelated = project / ".DS_Store"
+    read_file_at = transaction_fs.read_file_at
+
+    def add_unrelated_after_read(parent_fd, name, entry):
+        result = read_file_at(parent_fd, name, entry)
+        if name == "first.txt" and os.path.samestat(
+            os.fstat(parent_fd), project.stat()
+        ):
+            unrelated.write_text("unmanaged")
+        return result
+
+    monkeypatch.setattr(transaction_fs, "read_file_at", add_unrelated_after_read)
+    capsys.readouterr()
+    assert main([command]) == 0
+    assert unrelated.read_text() == "unmanaged"
+    if command == "status":
+        assert (
+            "Local changes (potential update conflicts):\n  (none)\n"
+            in capsys.readouterr().out
+        )
 
 
 @pytest.mark.parametrize(

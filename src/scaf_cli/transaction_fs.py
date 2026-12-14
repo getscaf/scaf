@@ -76,19 +76,22 @@ class PathInspection:
     )
 
     def spellings(self, directory: "Directory", key: str) -> Collection[str]:
-        current = os.fstat(directory.fd)
-        if directory.path not in self._listings:
-            groups: dict[str, list[str]] = {}
+        while True:
+            current = os.fstat(directory.fd)
+            cached = self._listings.get(directory.path)
+            if cached is not None:
+                original, groups = cached
+                if not os.path.samestat(original, current):
+                    raise ScafValidationError(
+                        f"Directory {str(directory.path)!r} changed during inspection."
+                    )
+                if _same_snapshot(original, current):
+                    return groups.get(key, ())
+            groups = {}
             for entry in os.listdir(directory.fd):
                 groups.setdefault(path_key(entry), []).append(entry)
+            # Check that the listing stayed current while we read it.
             self._listings[directory.path] = current, groups
-            current = os.fstat(directory.fd)
-        original, groups = self._listings[directory.path]
-        if not _same_snapshot(original, current):
-            raise ScafValidationError(
-                f"Directory {str(directory.path)!r} changed during inspection."
-            )
-        return groups.get(key, ())
 
 
 def _check_entry_name(

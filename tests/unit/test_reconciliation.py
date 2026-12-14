@@ -435,7 +435,10 @@ def test_case_alias_appearing_after_first_listing_conflicts(
         return entries
 
     monkeypatch.setattr(os, "listdir", listdir_then_create_alias)
-    with pytest.raises(ScafUpdateConflictError, match="changed during inspection"):
+    with pytest.raises(
+        ScafUpdateConflictError,
+        match=f"collides with existing {alias.split('/')[-1]!r}",
+    ):
         plan_reconciliation(
             _previous(), tmp_path, *_candidate((_entry("dir/file"), b"old"))
         )
