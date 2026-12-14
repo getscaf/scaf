@@ -96,6 +96,12 @@ requested destination. That fallback supports local non-Git templates, bare Git
 repositories, and Git bundles. It retains Copier's native answers file and does
 not create Compose state.
 
+Scaf installs and runs Copier 8.1.0 for both Compose and the single-template
+fallback, because Compose depends on Copier 8.1.0 internals. Templates that set
+`_min_copier_version` above 8.1.0, or that rely on Copier 9 features, do not
+run with Scaf. Earlier Scaf launchers used whichever Copier was installed, so
+such templates may have worked before.
+
 For templates that use Docker, such as the Six Feet Up Full Stack Template,
 start Docker Desktop or your Docker-compatible runtime before creating a project.
 See [Docker troubleshooting](#docker-is-unavailable-during-project-creation)
