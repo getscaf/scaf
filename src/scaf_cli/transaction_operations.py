@@ -61,11 +61,7 @@ def verify_operation(root: Directory, op: Operation, progress: Progress) -> None
                 require_same_directory(progress.created[path], entry, name)
                 parent.verify_binding()
             else:
-                parent.expect_file(
-                    name,
-                    op.candidate,
-                    name_check="exact" if op.kind == "delete" else "spelling",
-                )
+                parent.expect_file(name, op.candidate, name_check="spelling")
 
 
 def check_restore_operation(
@@ -86,11 +82,8 @@ def check_restore_operation(
             if progress is not None:
                 progress.require_parent(parent, name)
             parent.verify_binding()
-            current = parent.snapshot(name, name_check="exact")
+            current = parent.snapshot(name, name_check="spelling")
             require_restorable(current, op.backup, op.candidate)
-            if current is None and op.backup is not None:
-                # Restoring a deleted file will need to create its exact name.
-                parent.check_name(name, "spelling")
             parent.verify_binding()
 
 

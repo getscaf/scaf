@@ -3,6 +3,7 @@
 import errno
 import os
 import stat
+import unicodedata
 from collections.abc import Collection, Iterator
 from contextlib import ExitStack, contextmanager, nullcontext
 from dataclasses import dataclass, field
@@ -60,7 +61,8 @@ class PathSpellingError(ScafValidationError):
 
 
 # Unique names reject all aliases; spelling checks accept an exact match
-# alongside a separate sibling. Exact reads never resolve aliases.
+# alongside a separate sibling. A filesystem-normalized spelling of the same
+# entry also counts as exact; case-only differences never do.
 NameCheck = Literal["alias", "spelling", "exact"]
 
 
@@ -97,7 +99,10 @@ def _check_entry_name(
     *,
     alternate: str | None = None,
 ) -> bool:
-    exact = name in entries
+    exact_entry = (
+        name if name in entries else _normalization_match(parent_fd, name, entries)
+    )
+    exact = exact_entry is not None
     if check == "exact" or (check == "spelling" and exact):
         return exact
     folded = path_key(name)
@@ -105,7 +110,7 @@ def _check_entry_name(
         (
             entry
             for entry in entries
-            if entry not in (name, alternate) and path_key(entry) == folded
+            if entry not in (exact_entry, alternate) and path_key(entry) == folded
         ),
         default=None,
     )
@@ -123,6 +128,23 @@ def _check_entry_name(
             return False
         raise PathSpellingError(f"path component {name!r} has no exact spelling")
     return exact
+
+
+def _normalization_match(
+    parent_fd: int, name: str, entries: Collection[str]
+) -> str | None:
+    normalized = unicodedata.normalize("NFC", name)
+    for entry in entries:
+        if unicodedata.normalize("NFC", entry) != normalized:
+            continue
+        try:
+            if os.path.samestat(
+                os.lstat(name, dir_fd=parent_fd), os.lstat(entry, dir_fd=parent_fd)
+            ):
+                return entry
+        except FileNotFoundError:
+            continue
+    return None
 
 
 class FileOps:
@@ -638,9 +660,8 @@ def restore_file(
             if directory.path / name not in progress.mutated:
                 remove_scratch(directory, scratch, progress)
                 return
-        if name_check == "alias":
-            directory.check_name(name, name_check, alternate=alternate)
-        current = directory.snapshot(name, name_check="exact")
+        exact = directory.check_name(name, name_check, alternate=alternate)
+        current = directory.snapshot(name) if exact else None
         require_restorable(current, before, after)
         remove_scratch(directory, scratch, progress)
         if current == before:

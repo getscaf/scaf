@@ -329,6 +329,62 @@ def test_rollback_failure_reports_both_errors_and_retains_journal(
     assert journals(tmp_path) == []
 
 
+@pytest.mark.parametrize("path", [".github/workflows/ci.yml", "old.txt"])
+def test_mutated_target_alias_fails_verification_and_retains_journal(
+    tmp_path, project, monkeypatch, path
+):
+    previous, plan = project
+    target = tmp_path / path
+    alias = target.with_name(target.name.upper())
+    apply = transactions.apply_operation
+
+    def apply_then_add_alias(root, identifier, op, progress):
+        apply(root, identifier, op, progress)
+        if op.path == path:
+            if op.kind == "write":
+                target.rename(alias)
+            else:
+                alias.write_bytes(b"local file")
+
+    monkeypatch.setattr(transactions, "apply_operation", apply_then_add_alias)
+    with project_lock(tmp_path):
+        transaction = prepare_transaction(tmp_path, plan, previous)
+        with pytest.raises(ScafTransactionError) as failure:
+            commit_transaction(transaction)
+
+    message = str(failure.value)
+    assert "Cannot verify applied managed path" in message and alias.name in message
+    assert "rollback failed: Cannot check rollback for managed path" in message
+    assert alias.is_file()
+    assert journals(tmp_path) == [f"{transaction.identifier}.prepared"]
+
+
+def test_restore_rechecks_new_file_spelling_after_rollback_check(
+    tmp_path, project, monkeypatch
+):
+    previous, plan = project
+    path = ".github/workflows/ci.yml"
+    target = tmp_path / path
+    alias = target.with_name(target.name.upper())
+    check = transactions.check_restore_operation
+
+    def check_then_rename(root, op, progress):
+        check(root, op, progress)
+        if op.path == path:
+            target.rename(alias)
+
+    monkeypatch.setattr(transactions, "check_restore_operation", check_then_rename)
+    with project_lock(tmp_path):
+        transaction = prepare_transaction(tmp_path, plan, previous)
+        inject(monkeypatch, ("write", "/.scaf/state.json"))
+        with pytest.raises(ScafTransactionError) as failure:
+            commit_transaction(transaction)
+
+    assert "rollback failed" in str(failure.value) and alias.name in str(failure.value)
+    assert alias.read_bytes() == b"new bytes"
+    assert journals(tmp_path) == [f"{transaction.identifier}.prepared"]
+
+
 @pytest.mark.parametrize("outcome", ["committed", "aborted"])
 def test_terminal_parent_sync_failure_never_reverts_suffix(
     tmp_path, project, monkeypatch, outcome

@@ -4,6 +4,7 @@ import os
 import stat
 import subprocess
 import sys
+import unicodedata
 
 import pytest
 import yaml
@@ -58,6 +59,78 @@ def _model_case_insensitive_name(monkeypatch, project, name):
     monkeypatch.setattr(os, "open", open_at)
     monkeypatch.setattr(os, "unlink", unlink_at)
     monkeypatch.setattr(os, "replace", replace_at)
+
+
+def _model_normalizing_names(monkeypatch, project):
+    """List project names in NFD, with both spellings resolving to the NFC entry."""
+    listdir, lstat = os.listdir, os.lstat
+
+    def in_project(fd):
+        if not isinstance(fd, int):
+            return False
+        entry = os.fstat(fd)
+        return any(
+            os.path.samestat(entry, path.stat())
+            for path in (project, project / "données")
+            if path.is_dir()
+        )
+
+    def list_names(fd):
+        names = listdir(fd)
+        if in_project(fd):
+            return [unicodedata.normalize("NFD", name) for name in names]
+        return names
+
+    def stat_name(name, *, dir_fd=None):
+        if (
+            isinstance(name, str)
+            and not unicodedata.is_normalized("NFC", name)
+            and in_project(dir_fd)
+        ):
+            name = unicodedata.normalize("NFC", name)
+        return lstat(name, dir_fd=dir_fd)
+
+    monkeypatch.setattr(os, "listdir", list_names)
+    monkeypatch.setattr(os, "lstat", stat_name)
+
+
+@pytest.mark.parametrize(
+    "action", ["status", "add-file", "add-directory", "change", "delete"]
+)
+def test_normalized_project_names_are_not_aliases(
+    tmp_path, monkeypatch, capsys, action
+):
+    filename = "café.txt"
+    files = {"other": "stays"}
+    if action not in {"add-file", "add-directory"}:
+        files[filename] = "original"
+    parent = make_parent(tmp_path / "parent", files=files)
+    project = create_project(parent, monkeypatch)
+    _model_normalizing_names(monkeypatch, project)
+
+    capsys.readouterr()
+    if action == "status":
+        assert main(["status"]) == 0
+        assert "modified locally" not in capsys.readouterr().out
+        return
+
+    changed_path = "données/child.txt" if action == "add-directory" else filename
+    if action == "delete":
+        (parent / "template" / filename).unlink()
+        changes = {"template/new": "new"}
+    else:
+        changes = {f"template/{changed_path}": "candidate"}
+    commit_files(parent, changes, "Change template")
+
+    assert main(["update"]) == 0
+    if action == "delete":
+        assert not (project / changed_path).exists()
+    else:
+        assert (project / changed_path).read_text() == "candidate"
+    assert list((project / ".scaf").glob("transactions/*")) == []
+    capsys.readouterr()
+    assert main(["status"]) == 0
+    assert "modified locally" not in capsys.readouterr().out
 
 
 @pytest.mark.parametrize("action", ["status", "unchanged", "delete"])
