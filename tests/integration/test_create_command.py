@@ -13,7 +13,6 @@ from support.copier_templates import create_copier_template
 from support.git_repositories import commit_files, git, init_repository
 from support.transaction_projects import load_project_state
 
-from scaf_cli import copier_compat
 from scaf_cli.cli import main
 from scaf_cli.managed_paths import normalized_file_mode
 
