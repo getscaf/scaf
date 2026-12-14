@@ -229,7 +229,11 @@ def analyze_ownership(
         if reserved:
             outputs.pop(path, None)
 
-    conflicts.extend(_structural_conflicts(intended_paths))
+    # Suppression hides child output from pass-through, not from parent overlap
+    # checks. Include only suppressed identities that a parent actually renders.
+    parent_keys = {path_key(path) for path in parent_files}
+    parent_overlaps = {path for path in produced if path_key(path) in parent_keys}
+    conflicts.extend(_structural_conflicts(intended_paths | parent_overlaps))
     return OwnershipAnalysis(
         MappingProxyType(outputs),
         tuple(sorted(conflicts, key=lambda conflict: conflict.path)),

@@ -305,8 +305,11 @@ def test_create_rejects_rendered_case_aliases_with_identical_bytes(
 
 
 @pytest.mark.parametrize("command", ["preview", "create"])
+@pytest.mark.parametrize(
+    "suppressed", [False, True], ids=["pass-through", "suppressed"]
+)
 def test_unicode_alias_between_parent_and_child_is_a_collision(
-    parent, tmp_path, capsys, command
+    parent, tmp_path, capsys, command, suppressed
 ):
     composed, decomposed = "caf\u00e9.txt", "cafe\u0301.txt"
     child = create_copier_template(
@@ -315,7 +318,13 @@ def test_unicode_alias_between_parent_and_child_is_a_collision(
     source = parent(
         config={"filename": composed},
         files={"template/{{ filename }}.jinja": "same"},
-        dependencies=[{"name": "child", "repo": str(child)}],
+        dependencies=[
+            {
+                "name": "child",
+                "repo": str(child),
+                "suppress": [decomposed] if suppressed else [],
+            }
+        ],
     )
     destination = tmp_path / "project"
     if command == "preview":
