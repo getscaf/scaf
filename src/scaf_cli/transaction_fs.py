@@ -11,12 +11,7 @@ from pathlib import Path
 from typing import Literal
 
 from .errors import ScafTransactionError, ScafValidationError
-from .managed_paths import (
-    DIRECTORY_FLAGS,
-    PARENT_FLAGS,
-    require_same_directory,
-    rmdir_verified,
-)
+from .managed_paths import DIRECTORY_FLAGS, require_same_directory, rmdir_verified
 
 
 @dataclass(frozen=True)
@@ -55,22 +50,40 @@ def read_file_at(parent_fd: int, name: str, entry: os.stat_result) -> FileSnapsh
     return snapshot
 
 
+class PathSpellingError(ScafValidationError):
+    """A path resolves to or collides with a differently spelled entry."""
+
+
 def _require_no_case_alias(
-    parent_fd: int, name: str, *, alternate: str | None = None
+    parent_fd: int,
+    name: str,
+    *,
+    alternate: str | None = None,
+    allow_exact: bool = False,
 ) -> None:
+    entries = os.listdir(parent_fd)
+    if allow_exact and name in entries:
+        return
     folded = name.casefold()
     alias = min(
         (
             entry
-            for entry in os.listdir(parent_fd)
+            for entry in entries
             if entry not in (name, alternate) and entry.casefold() == folded
         ),
         default=None,
     )
     if alias is not None:
-        raise ScafValidationError(
+        raise PathSpellingError(
             f"path component {name!r} collides with existing {alias!r}"
         )
+    if name not in entries and alternate is None:
+        # A filesystem's own name equivalence need not agree with ours.
+        try:
+            os.lstat(name, dir_fd=parent_fd)
+        except FileNotFoundError:
+            return
+        raise PathSpellingError(f"path component {name!r} has no exact spelling")
 
 
 class FileOps:
@@ -117,12 +130,9 @@ def describe(action: str, path: Path) -> Iterator[None]:
         raise ScafTransactionError(f"Cannot {action} {str(path)!r}: {error}") from None
 
 
-# Search-only inspection need not list existing directories. Case checks do.
-Inspection = Literal["search", "list"]
-
-
-def _directory_flags(inspection: Inspection | None) -> int:
-    return PARENT_FLAGS if inspection == "search" else DIRECTORY_FLAGS
+# New paths reject all aliases; managed paths may have an exact match alongside
+# a differently spelled entry on a case-sensitive filesystem.
+NameCheck = Literal["alias", "spelling"]
 
 
 def _unsafe_directory_kind(entry: os.stat_result) -> str:
@@ -131,7 +141,7 @@ def _unsafe_directory_kind(entry: os.stat_result) -> str:
 
 @contextmanager
 def open_project_root(
-    path: Path, *, inspection: Inspection | None = None
+    path: Path, *, inspection: NameCheck | None = None
 ) -> Iterator["Directory"]:
     inspecting = inspection is not None
     if not inspecting:
@@ -142,7 +152,7 @@ def open_project_root(
             raise ScafValidationError(
                 f"Unsafe project root: {_unsafe_directory_kind(entry)}."
             )
-        fd = os.open(path, _directory_flags(inspection))
+        fd = os.open(path, DIRECTORY_FLAGS)
         try:
             require_same_directory(entry, os.fstat(fd), str(path))
             if not inspecting:
@@ -213,8 +223,8 @@ class Directory:
     fd: int
     path: Path
     ancestor: "Directory | None" = None
-    # Inspection allows search-only opens and reports the original errors.
-    inspection: Inspection | None = None
+    # Inspection reports the original errors instead of transaction diagnostics.
+    inspection: NameCheck | None = None
 
     def entry(self, name: str) -> os.stat_result | None:
         try:
@@ -276,7 +286,7 @@ class Directory:
             raise ScafValidationError(
                 f"Unsafe directory/ancestor {str(self.path / name)!r}."
             )
-        fd = os.open(name, _directory_flags(self.inspection), dir_fd=self.fd)
+        fd = os.open(name, DIRECTORY_FLAGS, dir_fd=self.fd)
         try:
             if expected is None:
                 raise ScafValidationError(
@@ -292,15 +302,15 @@ class Directory:
 
     @contextmanager
     def parent(
-        self, path: str, *, check_case: bool = False
+        self, path: str, *, name_check: NameCheck | None = None
     ) -> Iterator[tuple["Directory | None", str]]:
         """Walk normalized components without following or accepting unsafe ancestors."""
         *parts, name = path.split("/")
         with ExitStack() as opened:
             parent = self
             for part in parts:
-                if check_case:
-                    _require_no_case_alias(parent.fd, part)
+                if name_check is not None:
+                    parent.check_name(part, name_check)
                 child = opened.enter_context(parent.child(part, missing_ok=True))
                 if child is None:
                     yield None, name
@@ -308,17 +318,24 @@ class Directory:
                         parent._verify_inspected_path(part, None)
                     return
                 parent = child
-            if check_case:
-                _require_no_case_alias(parent.fd, name)
+            if name_check is not None:
+                parent.check_name(name, name_check)
             yield parent, name
+
+    def check_name(self, name: str, name_check: NameCheck) -> None:
+        _require_no_case_alias(self.fd, name, allow_exact=name_check == "spelling")
+
+    def check_path_names(self, name: str, name_check: NameCheck) -> None:
+        for directory in self.chain():
+            if directory.ancestor is not None:
+                directory.ancestor.check_name(directory.path.name, name_check)
+        self.check_name(name, name_check)
 
     def _verify_inspected_path(self, name: str, entry: os.stat_result | None) -> None:
         directories = list(self.chain())
         directories.reverse()
-        if self.inspection == "list":
-            for ancestor, child in zip(directories, directories[1:]):
-                _require_no_case_alias(ancestor.fd, child.path.name)
-            _require_no_case_alias(self.fd, name)
+        if self.inspection is not None:
+            self.check_path_names(name, self.inspection)
         for ancestor, child in zip(directories, directories[1:]):
             ancestor.verify_child(child)
         if entry is not None:
@@ -432,6 +449,7 @@ class Directory:
                     exact_name=exact_name,
                     check_case=True,
                 )
+                self.check_path_names(name, "spelling")
                 file_ops.replace(scratch, name, dir_fd=self.fd, path=path)
                 if progress is not None:
                     progress.mutated.add(path)
@@ -450,6 +468,7 @@ class Directory:
             if progress is not None:
                 progress.record_parent(self, name)
             self.expect_file(name, before, exact_name=exact_name)
+            self.check_path_names(name, "spelling")
             self.unlink(name, progress=progress)
 
     def unlink(self, name: str, *, progress: Progress | None = None) -> None:

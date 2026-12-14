@@ -21,7 +21,12 @@ from .paths import (
     reserved_project_namespace,
 )
 from .state_files import ManagedFileState, ProjectState
-from .transaction_fs import Directory, FileSnapshot, open_project_root
+from .transaction_fs import (
+    Directory,
+    FileSnapshot,
+    PathSpellingError,
+    open_project_root,
+)
 
 
 @dataclass(frozen=True)
@@ -74,7 +79,7 @@ def matches_managed(snapshot: FileSnapshot, managed: ManagedFileState) -> bool:
 
 
 def read_snapshot(
-    root: Path, path: str, *, check_case: bool = False, root_fd: int | None = None
+    root: Path, path: str, *, new_path: bool = False, root_fd: int | None = None
 ) -> FileSnapshot | None:
     """Read a regular managed path, or return None for an absent one.
 
@@ -84,20 +89,20 @@ def read_snapshot(
     checked again before returning. This is not a lock for later operations.
     With a borrowed root_fd, the caller owns the descriptor and must verify
     that the named root still refers to it before using the result.
-    When check_case is set for a newly managed path, reject aliases at each
-    component, even if the exact spelling also exists.
+    Require the recorded spelling at each component. For a newly managed
+    path, reject aliases even if the exact spelling also exists.
     """
     path = normalize_relative_path(path, "managed path")
     if reserved_project_namespace(path):
         raise ScafValidationError("Path targets reserved project metadata.")
-    inspection = "list" if check_case else "search"
+    inspection = "alias" if new_path else "spelling"
     root_context = (
         open_project_root(root, inspection=inspection)
         if root_fd is None
         else nullcontext(Directory(root_fd, root, inspection=inspection))
     )
     with root_context as directory:
-        with directory.parent(path, check_case=check_case) as (parent, name):
+        with directory.parent(path, name_check=inspection) as (parent, name):
             return None if parent is None else parent.snapshot(name)
 
 
@@ -148,6 +153,8 @@ def _plan_path(
     current: FileSnapshot | None,
     candidate: FileSnapshot | None,
     candidate_state: ManagedFileState | None,
+    *,
+    spelling_changed: bool,
 ) -> ReconciliationOperation | None:
     if previous is None:
         assert candidate is not None and candidate_state is not None
@@ -159,7 +166,7 @@ def _plan_path(
 
     current_matches = current is not None and matches_managed(current, previous)
     if candidate is None:
-        if current is None:
+        if current is None and not spelling_changed:
             return None
         if current_matches:
             return DeleteOperation(path)
@@ -179,7 +186,7 @@ def _plan_path(
             kind=previous.kind,
         )
         return KeepOperation(path, retained)
-    if current is None:
+    if current is None and not spelling_changed:
         raise ScafValidationError("deleted locally, changed in template")
     raise ScafValidationError("Changed locally and in template.")
 
@@ -224,12 +231,25 @@ def plan_reconciliation(
             FileSnapshot(record.content, stat.S_IMODE(record.mode)) if record else None
         )
         try:
+            spelling_changed = False
+            try:
+                current = read_snapshot(
+                    current_root, path, new_path=path not in previous
+                )
+            except PathSpellingError:
+                if path not in previous:
+                    raise
+                # Treat a local spelling change as a modification, not as a
+                # deletion or as a byte-for-byte match. Do not read the alias.
+                current = None
+                spelling_changed = True
             operation = _plan_path(
                 path,
                 previous.get(path),
-                read_snapshot(current_root, path, check_case=path not in previous),
+                current,
                 incoming,
                 result_files.get(path),
+                spelling_changed=spelling_changed,
             )
         except ScafValidationError as error:
             conflicts[path] = "\\n".join(str(error).splitlines())

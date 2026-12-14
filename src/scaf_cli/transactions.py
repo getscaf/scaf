@@ -73,7 +73,9 @@ def _operations(
         try:
             path = managed_path(op.path)
             expected = managed.get(path)
-            with root.parent(path, check_case=expected is None) as (parent, name):
+            with root.parent(
+                path, name_check="alias" if expected is None else "spelling"
+            ) as (parent, name):
                 snapshot = None if parent is None else parent.snapshot(name)
             if expected is not None:
                 if snapshot is None or not matches_managed(snapshot, expected):
@@ -86,7 +88,10 @@ def _operations(
                 parts = path.split("/")
                 for length in range(1, len(parts)):
                     prefix = "/".join(parts[:length])
-                    with root.parent(prefix, check_case=True) as (ancestor, basename):
+                    with root.parent(prefix, name_check="alias") as (
+                        ancestor,
+                        basename,
+                    ):
                         if (
                             ancestor is None
                             or require_kind(ancestor, basename, is_directory=True)

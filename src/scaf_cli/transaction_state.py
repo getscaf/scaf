@@ -159,7 +159,8 @@ class StateChanges:
         for name, scratch in self._paths(self.result):
             with describe("persist project state", metadata.path / name):
                 with metadata.parent(
-                    name, check_case=name not in self.previous.files
+                    name,
+                    name_check="alias" if name not in self.previous.files else None,
                 ) as (parent, basename):
                     if parent is None:
                         raise ScafValidationError("Stored state ancestor is missing.")

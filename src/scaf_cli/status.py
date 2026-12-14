@@ -10,6 +10,7 @@ from .reconciliation import matches_managed, read_snapshot
 from .recovery import recover_transactions
 from .reports import StatusReport
 from .state_files import load_locked_project_state
+from .transaction_fs import PathSpellingError
 
 
 def _source_summary(lock: Mapping[str, str]) -> dict[str, str]:
@@ -31,6 +32,8 @@ def status_project(project_root: Path) -> StatusReport:
                 current = read_snapshot(
                     project_root, managed.path, root_fd=project.root.fd
                 )
+            except PathSpellingError:
+                change = "modified locally"
             except (ScafValidationError, OSError):
                 change = "unsafe or unreadable local path"
             else:

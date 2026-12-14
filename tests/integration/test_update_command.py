@@ -25,6 +25,98 @@ pytestmark = [
 ]
 
 
+def _model_case_insensitive_name(monkeypatch, project, name):
+    """Resolve descriptor-relative lookups while listdir reports the real name."""
+    identity = project.stat()
+    read_stat, open_file, unlink, replace = os.lstat, os.open, os.unlink, os.replace
+
+    def resolve(component, fd):
+        if (
+            component == name
+            and fd is not None
+            and os.path.samestat(os.fstat(fd), identity)
+            and name.upper() in os.listdir(project)
+        ):
+            return name.upper()
+        return component
+
+    def lstat(name, *, dir_fd=None):
+        return read_stat(resolve(name, dir_fd), dir_fd=dir_fd)
+
+    def open_at(name, *args, dir_fd=None):
+        return open_file(resolve(name, dir_fd), *args, dir_fd=dir_fd)
+
+    def unlink_at(name, *, dir_fd=None):
+        return unlink(resolve(name, dir_fd), dir_fd=dir_fd)
+
+    def replace_at(src, dst, *, src_dir_fd=None, dst_dir_fd=None):
+        return replace(
+            src, resolve(dst, dst_dir_fd), src_dir_fd=src_dir_fd, dst_dir_fd=dst_dir_fd
+        )
+
+    monkeypatch.setattr(os, "lstat", lstat)
+    monkeypatch.setattr(os, "open", open_at)
+    monkeypatch.setattr(os, "unlink", unlink_at)
+    monkeypatch.setattr(os, "replace", replace_at)
+
+
+@pytest.mark.parametrize("action", ["status", "unchanged", "delete"])
+def test_case_only_local_rename_is_not_treated_as_unchanged(
+    tmp_path, monkeypatch, capsys, action
+):
+    parent = make_parent(tmp_path / "parent", files={"notes.txt": "user notes"})
+    project = create_project(parent, monkeypatch)
+    (project / "notes.txt").rename(project / "NOTES.txt")
+    _model_case_insensitive_name(monkeypatch, project, "notes.txt")
+    capsys.readouterr()
+    if action == "status":
+        assert main(["status"]) == 0
+        assert "'notes.txt': modified locally" in capsys.readouterr().out
+    elif action == "unchanged":
+        assert main(["update"]) == 0
+    else:
+        (parent / "template/notes.txt").unlink()
+        commit_files(parent, {"template/other": "new file"}, "Remove notes")
+        assert main(["update"]) == 2
+        error = capsys.readouterr().err
+        assert "ScafUpdateConflictError" in error
+        assert "Changed locally, deleted in template" in error
+    assert "notes.txt" not in os.listdir(project)
+    assert (project / "NOTES.txt").read_text() == "user notes"
+
+
+@pytest.mark.parametrize(
+    ("mutation", "path"), [("delete", "notes.txt"), ("write", "notes/file")]
+)
+def test_transaction_rejects_case_only_rename_after_prepare(
+    tmp_path, monkeypatch, capsys, mutation, path
+):
+    name, _, child = path.partition("/")
+    parent = make_parent(tmp_path / "parent", files={path: "user notes"})
+    project = create_project(parent, monkeypatch)
+    if mutation == "delete":
+        (parent / "template" / path).unlink()
+        changes = {"template/other": "new file"}
+    else:
+        changes = {f"template/{path}": "from template"}
+    commit_files(parent, changes, "Change notes")
+    _model_case_insensitive_name(monkeypatch, project, name)
+    apply = transactions.apply_operation
+
+    def rename_then_apply(root, identifier, op, progress):
+        if op.path == path:
+            assert op.kind == mutation
+            (project / name).rename(project / name.upper())
+        return apply(root, identifier, op, progress)
+
+    monkeypatch.setattr(transactions, "apply_operation", rename_then_apply)
+    capsys.readouterr()
+    assert main(["update"]) == 2
+    assert name.upper() in capsys.readouterr().err
+    assert name not in os.listdir(project)
+    assert (project / name.upper() / child).read_text() == "user notes"
+
+
 def test_update_after_checkout_with_different_umask(tmp_path, monkeypatch, capsys):
     parent = make_parent(tmp_path / "parent", files={"file": "old", "other": "same"})
     old_umask = os.umask(0o002)
