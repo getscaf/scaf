@@ -22,6 +22,7 @@ from scaf_cli import transaction_fs
 from scaf_cli.cli import main
 from scaf_cli.errors import ScafTransactionError
 from scaf_cli.git_client import GitClient
+from scaf_cli.paths import path_key
 from scaf_cli.project_lock import project_lock, require_project_lock
 from scaf_cli.recovery import recover_transactions
 from scaf_cli.state_files import serialize_project_state
@@ -70,6 +71,53 @@ def test_reverse_rollback_retains_nonempty_and_preexisting_directories(tmp_path)
     assert not (tmp_path / ".github/workflows").exists()
     assert (tmp_path / "existing").is_dir()
     assert snapshot(tmp_path) == {**original, ".github/notes": (b"unmanaged", 0o600)}
+
+
+@pytest.fixture
+def case_insensitive_scratch_lookup(monkeypatch):
+    """Model scratch lookups independently of the host filesystem."""
+    lstat, unlink, replace = os.lstat, os.unlink, os.replace
+
+    def resolve(name, fd):
+        if fd is not None and str(name).endswith(".scaf-tmp"):
+            entries = os.listdir(fd)
+            if name not in entries:
+                return next(
+                    (entry for entry in entries if path_key(entry) == name), name
+                )
+        return name
+
+    def lstat_at(name, *, dir_fd=None):
+        return lstat(resolve(name, dir_fd), dir_fd=dir_fd)
+
+    def unlink_at(name, *, dir_fd=None):
+        unlink(resolve(name, dir_fd), dir_fd=dir_fd)
+
+    def replace_at(src, dst, *, src_dir_fd=None, dst_dir_fd=None):
+        replace(
+            resolve(src, src_dir_fd), dst, src_dir_fd=src_dir_fd, dst_dir_fd=dst_dir_fd
+        )
+
+    monkeypatch.setattr(os, "lstat", lstat_at)
+    monkeypatch.setattr(os, "unlink", unlink_at)
+    monkeypatch.setattr(os, "replace", replace_at)
+
+
+def test_cold_recovery_preserves_renamed_scratch(
+    tmp_path, case_insensitive_scratch_lookup
+):
+    previous, plan = fixture_project(tmp_path)
+    with project_lock(tmp_path):
+        transaction = prepare_transaction(tmp_path, plan, previous)
+    scratch = transaction_fs.scratch_name(transaction.identifier, 3)
+    original = put(tmp_path, f"existing/{scratch}", b"partial", 0o600)
+    renamed = original.rename(original.with_name(scratch.upper()))
+
+    with project_lock(tmp_path):
+        with pytest.raises(ScafTransactionError, match="collides with existing"):
+            recover_transactions(tmp_path)
+    assert renamed.read_bytes() == b"partial"
+    assert transaction.journal_root.is_dir()
 
 
 @pytest.mark.parametrize(
@@ -350,6 +398,37 @@ def updatable_project(tmp_path, isolate_git_config, monkeypatch):
     monkeypatch.chdir(project)
     yield parent, project
     assert not list(scratch.iterdir())
+
+
+@pytest.mark.parametrize("change", ["rename", "replace inode"])
+def test_update_does_not_consume_changed_scratch_after_fsync(
+    updatable_project, case_insensitive_scratch_lookup, monkeypatch, capsys, change
+):
+    parent, project = updatable_project
+    commit_files(parent, {"template/file": "new"}, "Refresh file")
+    touched = {}
+
+    def change_scratch():
+        (original,) = project.glob(".*.scaf-tmp")
+        if change == "rename":
+            touched[original.rename(original.with_name(original.name.upper()))] = b"new"
+        else:
+            touched[original.rename(original.with_name("moved"))] = b"new"
+            original.write_bytes(b"not the scratch inode")
+            touched[original] = b"not the scratch inode"
+
+    failing = FailingFileOps(
+        transaction_fs.file_ops, after=("fsync", "/file", change_scratch)
+    )
+    monkeypatch.setattr(transaction_fs, "file_ops", failing)
+    capsys.readouterr()
+    assert main(["update"]) == 2
+    error = capsys.readouterr().err
+    assert "ScafTransactionError:" in error and "scratch" in error
+    assert (project / "file").read_bytes() == b"old"
+    assert len(touched) == (1 if change == "rename" else 2)
+    assert {path: path.read_bytes() for path in touched} == touched
+    assert len(list((project / ".scaf/transactions").glob("*.prepared"))) == 1
 
 
 def test_lock_and_recovery_errors_stop_update_before_reading_state(

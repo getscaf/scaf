@@ -184,7 +184,8 @@ class Progress:
     mutated: set[Path] = field(default_factory=set)
     created: dict[Path, os.stat_result] = field(default_factory=dict)
     parents: dict[Path, tuple[tuple[int, int], ...]] = field(default_factory=dict)
-    scratch: set[Path] = field(default_factory=set)
+    # Pin outstanding scratch inodes until replacement or live rollback.
+    scratch: dict[Path, int] = field(default_factory=dict)
     _identities: dict[Path, tuple[int, int]] = field(default_factory=dict)
     _leases: dict[tuple[int, int], int] = field(default_factory=dict)
 
@@ -214,6 +215,8 @@ class Progress:
         return identity
 
     def close(self) -> None:
+        while self.scratch:
+            os.close(self.scratch.popitem()[1])
         while self._leases:
             os.close(self._leases.popitem()[1])
 
@@ -425,36 +428,63 @@ class Directory:
     ) -> None:
         """Create a new journal file, or durably replace a live file via its sibling."""
         path = self.path / name
-        with describe("write file", path):
-            if progress is not None and scratch is not None:
-                progress.record_parent(self, name)
-            self.verify_binding()
-            fd = file_ops.open_create(
-                scratch or name,
-                os.O_WRONLY | os.O_EXCL | os.O_NOFOLLOW,
-                0o600,
-                dir_fd=self.fd,
-                path=path,
-            )
-            try:
+        fd = None
+        scratch_path = None
+        try:
+            with describe("write file", path):
                 if progress is not None and scratch is not None:
-                    progress.scratch.add(self.path / scratch)
+                    progress.record_parent(self, name)
+                self.verify_binding()
+                fd = file_ops.open_create(
+                    scratch or name,
+                    os.O_WRONLY | os.O_EXCL | os.O_NOFOLLOW,
+                    0o600,
+                    dir_fd=self.fd,
+                    path=path,
+                )
+                if progress is not None and scratch is not None:
+                    scratch_path = self.path / scratch
+                    progress.scratch[scratch_path] = fd
                 file_ops.write(fd, data.content, path=path)
                 file_ops.chmod(fd, data.mode, path=path)
                 if stat.S_IMODE(os.fstat(fd).st_mode) != data.mode:
                     raise OSError("Filesystem did not preserve the requested mode.")
                 file_ops.fsync(fd, path=path)
-            finally:
+            if scratch is not None:
+                with describe("replace file", path):
+                    self.expect_file(name, before, name_check=name_check)
+                    self.check_path_names(name, name_check)
+                    self.check_scratch(scratch, fd)
+                    file_ops.replace(scratch, name, dir_fd=self.fd, path=path)
+                    if progress is not None:
+                        progress.mutated.add(path)
+                        os.close(progress.scratch.pop(scratch_path))
+                    self.sync()
+        finally:
+            if fd is not None and scratch_path is None:
                 os.close(fd)
-        if scratch is not None:
-            with describe("replace file", path):
-                self.expect_file(name, before, name_check=name_check)
-                self.check_path_names(name, name_check)
-                file_ops.replace(scratch, name, dir_fd=self.fd, path=path)
-                if progress is not None:
-                    progress.mutated.add(path)
-                    progress.scratch.remove(self.path / scratch)
-                self.sync()
+
+    def check_scratch(self, name: str, fd: int | None) -> bool:
+        entry = self.entry(name)
+        try:
+            exact = self.check_name(name, "alias")
+        except ScafValidationError as error:
+            raise ScafValidationError(
+                f"Transaction scratch {name!r}: {error}"
+            ) from None
+        if not exact and fd is None and entry is None:
+            return False
+        if (
+            not exact
+            or entry is None
+            or (fd is not None and not os.path.samestat(os.fstat(fd), entry))
+        ):
+            raise ScafValidationError(f"Transaction scratch {name!r} changed identity.")
+        if not stat.S_ISREG(entry.st_mode):
+            raise ScafValidationError(
+                f"Transaction scratch {name!r} is not a regular file."
+            )
+        return True
 
     def delete_file(
         self,
@@ -530,10 +560,14 @@ def scratch_name(identifier: str, number: int) -> str:
 
 
 def remove_scratch(directory: Directory, name: str, progress: Progress | None) -> None:
-    if (progress is None or directory.path / name in progress.scratch) and require_kind(
-        directory, name
-    ) is not None:
+    path = directory.path / name
+    fd = None if progress is None else progress.scratch.get(path)
+    if progress is not None and fd is None:
+        return
+    if directory.check_scratch(name, fd):
         directory.unlink(name)
+        if progress is not None:
+            os.close(progress.scratch.pop(path))
 
 
 def require_restorable(
