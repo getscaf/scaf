@@ -3,7 +3,6 @@ import shlex
 import signal
 import sys
 import sysconfig
-from pathlib import Path
 
 import pytest
 import yaml
@@ -14,7 +13,6 @@ from scaf_cli.candidate import require_parent_config
 from scaf_cli.copier_compat import DeferredTask
 from scaf_cli.copier_render import render_child, render_parent
 from scaf_cli.errors import ScafTemplateError, ScafValidationError
-from scaf_cli.managed_paths import normalized_file_mode
 from scaf_cli.manifest import DependencySpec
 from scaf_cli.parent_context import build_parent_context
 from scaf_cli.parent_tasks import run_parent_tasks
@@ -247,35 +245,48 @@ def test_static_and_templated_destinations_cannot_overlap(parent_template, stati
         render(source, {"label": "README.md"})
 
 
-@pytest.mark.parametrize("content", ["same", "different"])
-def test_parent_reuses_convergence_rules(
-    tmp_path, isolate_git_config, monkeypatch, content
+@pytest.mark.parametrize(
+    ("suffix", "content", "executable"),
+    [
+        (".jinja", "same", True),
+        (".jinja", "same", False),
+        (".jinja", "different", True),
+        ("", "same", True),
+    ],
+)
+def test_parent_rejects_duplicate_file_claims(
+    tmp_path, isolate_git_config, suffix, content, executable
 ):
-    first = "{{ label }}.jinja"
+    first, second = "{{ label }}" + suffix, "tool" + suffix
     repo = create_copier_template(
         tmp_path / "source",
-        {"_subdirectory": "template", "label": "out"},
-        {f"template/{first}": "same", "template/out.jinja": content},
+        {"_subdirectory": "template", "_templates_suffix": suffix, "label": "tool"},
+        {f"template/{first}": "same", f"template/{second}": content},
     )
-    (repo / "template" / first).chmod(0o755)
-    git(repo, "update-index", "--chmod=+x", f"template/{first}")
-    git(repo, "commit", "-m", "Set first mode")
-    iterdir = Path.iterdir
-    monkeypatch.setattr(
-        Path,
-        "iterdir",
-        lambda path: iter(sorted(iterdir(path), key=lambda entry: entry.name != first)),
-    )
+    if executable:
+        (repo / "template" / first).chmod(0o755)
+        git(repo, "update-index", "--chmod=+x", f"template/{first}")
+        git(repo, "commit", "-m", "Set first mode")
     with ResolutionWorkspace(tmp_path / "checkout") as workspace:
         parent = workspace.resolve(str(repo), None, tmp_path)
-        if content == "different":
-            with pytest.raises(ScafValidationError, match="out"):
-                render(parent, {"label": "out"})
-        else:
-            files = render(parent, {"label": "out"}).files
-            assert list(files) == ["out"]
-            assert files["out"].text == "same"
-            assert normalized_file_mode(files["out"].mode) == 0o755
+        with pytest.raises(
+            ScafValidationError, match="render to the same path"
+        ) as error:
+            render(parent, {"label": "tool"})
+    assert f"template/{first}" in str(error.value)
+    assert f"template/{second}" in str(error.value)
+
+
+def test_multiple_parent_directories_can_contribute_distinct_files(parent_template):
+    source = parent_template(
+        {"label": "docs"},
+        {"template/{{ label }}/a.jinja": "first", "template/docs/b.jinja": "second"},
+    )
+    result = render(source, {"label": "docs"})
+    assert {path: record.text for path, record in result.files.items()} == {
+        "docs/a": "first",
+        "docs/b": "second",
+    }
 
 
 def test_parent_rejects_regular_file_as_template_subdirectory(parent_template):

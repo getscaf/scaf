@@ -12,7 +12,6 @@ from scaf_cli.cli import main
 from scaf_cli.copier_compat import Copier81Compatibility
 from scaf_cli.copier_render import render_child
 from scaf_cli.errors import ScafAnswerError, ScafTemplateError, ScafValidationError
-from scaf_cli.managed_paths import normalized_file_mode
 from scaf_cli.manifest import DependencySpec
 from scaf_cli.paths import RootGlob
 from scaf_cli.sources import ResolutionWorkspace
@@ -448,28 +447,14 @@ def test_converging_paths_do_not_prompt(
     git(repo, "update-index", "--chmod=+x", first_name)
     git(repo, "commit", "-m", "Make first entry executable")
 
-    # Copier uses filesystem iteration order; force the executable entry first.
-    iterdir = Path.iterdir
-
-    def first_entry_first(path):
-        return iter(sorted(iterdir(path), key=lambda entry: entry.name != first_name))
-
-    monkeypatch.setattr(Path, "iterdir", first_entry_first)
-
     def forbid_prompt(*args, **kwargs):
         pytest.fail("converging child output paths must not prompt")
 
     monkeypatch.setattr("copier.main.ask", forbid_prompt)
     with ResolutionWorkspace(tmp_path / "checkout") as workspace:
         child = workspace.resolve(str(repo), None, tmp_path)
-        if second == "different":
-            with pytest.raises(ScafValidationError, match="child.*same path") as error:
-                render(child, {"name": "filename"})
-            assert first_name in str(error.value)
-            assert "{{ name | lower }}.jinja" in str(error.value)
-            assert "filename" not in str(error.value)
-        else:
-            files = render(child, {"name": "filename"}).files
-            assert list(files) == ["filename"]
-            assert files["filename"].text == "same"
-            assert normalized_file_mode(files["filename"].mode) == 0o755
+        with pytest.raises(ScafValidationError, match="child.*same path") as error:
+            render(child, {"name": "filename"})
+        assert first_name in str(error.value)
+        assert "{{ name | lower }}.jinja" in str(error.value)
+        assert "filename" not in str(error.value)

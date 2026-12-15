@@ -156,6 +156,8 @@ Therefore, `README.md` matches only the root-level file, `docs/*.md` matches Mar
 
 Scaf preserves path spelling. Before staging, it compares path components using Unicode NFC normalization followed by case folding. Distinct spellings of the same component under the same directory raise `ScafConflictError` on every platform.
 
+Within a single parent or child render, two authored files that render to the same final file path raise `ScafValidationError`, even if their bytes and executable bits match. Different authored directories can contribute distinct files to the same rendered directory.
+
 ### 4.2 Minimum Scaf Version
 
 `_min_scaf_version` is optional. When present, it must be a SemVer 2.0.0 string. Scaf compares it with the running Scaf version using SemVer precedence, including prerelease ordering and ignoring build metadata.
@@ -401,7 +403,7 @@ Rules:
 The parent's `_templates_suffix` decides which files are templates, as in Copier 8.1. The suffix defaults to `.jinja`, and the examples in this document use that default.
 
 - **Non-empty suffix, such as `.jinja` or `.tmpl`:** a file whose name ends with the suffix is a Jinja template, and its final path drops the suffix. Every other file is static and copied byte-for-byte.
-- **Empty suffix (`_templates_suffix: ""`):** every parent file is a Jinja template, and its final path equals its source path. A file that is not valid UTF-8 is copied byte-for-byte instead, as Copier does. The duplicate-path rule above cannot apply. A file named `README.md.jinja` keeps that name in the output.
+- **Empty suffix (`_templates_suffix: ""`):** every parent file is a Jinja template, and no suffix is removed from the path. A file that is not valid UTF-8 is copied byte-for-byte instead, as Copier does. A file named `README.md.jinja` keeps that name in the output. Interpolated paths can still collide.
 
 In both cases, Scaf also renders Jinja in path segments, as Copier does, and classifies ownership by the final path.
 

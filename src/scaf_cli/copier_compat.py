@@ -780,7 +780,7 @@ class Copier81Compatibility:
         render_path = worker._render_path
         render_file = worker._render_file
         rendered_prefixes: dict[str, tuple[str, Path]] = {}
-        output_sources: dict[Path, Path] = {}
+        file_sources: dict[Path, Path] = {}
         active_source = Path(".")
 
         def checked_render_path(source: Path) -> Path | None:
@@ -794,7 +794,6 @@ class Copier81Compatibility:
             if output is None or output == Path(".") or worker.match_exclude(output):
                 return output
             normalized = _normalize_rendered_path(output, active_source)
-            output_sources.setdefault(output, active_source)
             prefix = ""
             for part in normalized.split("/"):
                 prefix = f"{prefix}/{part}" if prefix else part
@@ -832,6 +831,10 @@ class Copier81Compatibility:
                 raise ScafValidationError(
                     f"{label}: expected {expected}, found {facts.kind}."
                 )
+            if not is_dir and not worker.match_exclude(path):
+                earlier = file_sources.setdefault(path, active_source)
+                if earlier != active_source:
+                    reject_conflict(path)
             if facts.kind == "regular" and facts.path.read_bytes() == kwargs.get(
                 "expected_contents", b""
             ):
@@ -839,7 +842,7 @@ class Copier81Compatibility:
             return render_allowed(path, **kwargs)
 
         def reject_conflict(path: Path) -> bool:
-            earlier = output_sources[path]
+            earlier = file_sources[path]
             raise ScafValidationError(
                 f"Multiple source entries {earlier.as_posix()!r} and "
                 f"{active_source.as_posix()!r} render to the same path."
