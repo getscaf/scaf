@@ -32,7 +32,13 @@ from .reconciliation import (
     transition_alternates,
 )
 from .state_files import ProjectState
-from .transaction_fs import Directory, Progress, describe, require_kind
+from .transaction_fs import (
+    Directory,
+    Progress,
+    describe,
+    require_kind,
+    require_single_link,
+)
 from .transaction_operations import (
     apply_operation,
     check_restore_operation,
@@ -127,12 +133,17 @@ def _operations(
                 pairs.get(path) in written
                 or renamed_directories.intersection(path_prefixes(path))
             )
+            single_link = verify_inode or (
+                isinstance(op, WriteOperation)
+                and expected is not None
+                and probe.has_case_transition(path)
+            )
             with probe.parent(path, name_check="transition", check_leaf=False) as (
                 parent,
                 name,
             ):
                 entry = (
-                    parent.entry(name) if verify_inode and parent is not None else None
+                    parent.entry(name) if single_link and parent is not None else None
                 )
                 snapshot = (
                     None
@@ -145,7 +156,9 @@ def _operations(
                         raise ScafValidationError(
                             "File identity changed during preparation."
                         )
-                    delete_inode = entry.st_dev, entry.st_ino
+                    require_single_link(after)
+                    if verify_inode:
+                        delete_inode = entry.st_dev, entry.st_ino
             if expected is not None:
                 if snapshot is None or not matches_managed(snapshot, expected):
                     raise ScafValidationError(

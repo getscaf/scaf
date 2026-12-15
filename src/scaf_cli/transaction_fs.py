@@ -13,7 +13,7 @@ from typing import Literal
 
 from .errors import ScafTransactionError, ScafValidationError
 from .managed_paths import DIRECTORY_FLAGS, require_same_directory, rmdir_verified
-from .paths import path_key, same_spelling
+from .paths import path_key, path_prefixes, same_spelling
 
 
 @dataclass(frozen=True)
@@ -315,6 +315,15 @@ class Directory:
     def names(self) -> list[str]:
         return sorted(os.listdir(self.fd))
 
+    def has_case_transition(self, path: str) -> bool:
+        if self.alternates:
+            for relative in (*path_prefixes(path), path):
+                target = self.path / relative
+                other = self.alternates.get(target)
+                if other is not None and not same_spelling(target.name, other):
+                    return True
+        return False
+
     def _diagnostic(self, action: str, path: Path):
         return describe(action, path) if self.inspection is None else nullcontext()
 
@@ -537,6 +546,7 @@ class Directory:
         progress: Progress | None = None,
         before: FileSnapshot | None = None,
         name_check: NameCheck = "alias",
+        single_link: bool = False,
     ) -> None:
         """Create a new journal file, or durably replace a live file via its sibling."""
         path = self.path / name
@@ -567,6 +577,11 @@ class Directory:
                     self.expect_file(name, before, name_check=name_check)
                     self.check_path_names(name, name_check)
                     self.check_scratch(scratch, fd)
+                    if single_link:
+                        entry = require_kind(self, name)
+                        if entry is None:
+                            raise ScafValidationError(f"Target {str(path)!r} changed.")
+                        require_single_link(entry)
                     file_ops.replace(scratch, name, dir_fd=self.fd, path=path)
                     if progress is not None:
                         progress.mutated.add(path)
@@ -620,7 +635,10 @@ class Directory:
                 raise ScafValidationError(f"Target {str(self.path / name)!r} changed.")
             self.check_path_names(name, name_check)
             self.verify_binding()
-            _check_file_unchanged(entry, os.lstat(name, dir_fd=self.fd))
+            current = os.lstat(name, dir_fd=self.fd)
+            _check_file_unchanged(entry, current)
+            if inode is not None:
+                require_single_link(current)
             self.unlink(name, progress=progress)
 
     def unlink(self, name: str, *, progress: Progress | None = None) -> None:
@@ -675,6 +693,11 @@ def require_kind(
             f"Expected a {kind} at {str(directory.path / name)!r}."
         )
     return entry
+
+
+def require_single_link(entry: os.stat_result) -> None:
+    if entry.st_nlink > 1:
+        raise ScafValidationError("Cannot preserve other hard links during rollback.")
 
 
 def scratch_name(identifier: str, number: int) -> str:

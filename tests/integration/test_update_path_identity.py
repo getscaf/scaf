@@ -405,6 +405,126 @@ def test_case_rename_refuses_replaced_old_inode(tmp_path, monkeypatch, capsys):
     assert not list((project / ".scaf/transactions").glob("*"))
 
 
+@pytest.mark.parametrize("fault", ["failure", "interruption"])
+@pytest.mark.parametrize("at_new", [False, True], ids=["delete", "replace"])
+def test_case_rename_with_hard_link_conflicts_before_mutation(
+    tmp_path, monkeypatch, capsys, fault, at_new
+):
+    old, new = "old.txt", "OLD.txt"
+    parent = make_parent(tmp_path / "parent", files={old: "previous"})
+    project = create_project(parent, monkeypatch)
+    _rename_template(parent, old, new)
+    commit_files(parent, {f"template/{new}": "candidate"}, "Rename managed file")
+    target = project / (new if at_new else old)
+    if at_new:
+        scratch = project / "relocating"
+        (project / old).rename(scratch)
+        scratch.rename(target)
+    other = project / "personal.txt"
+    os.link(target, other)
+    original = target.stat()
+    before = snapshot(project)
+    apply = transactions.apply_operation
+
+    def apply_then_interrupt(root, identifier, op, progress):
+        apply(root, identifier, op, progress)
+        if op.path == target.name:
+            if fault == "interruption":
+                raise _InterruptedUpdate()
+            raise ScafTransactionError("Injected failure after destructive step")
+
+    monkeypatch.setattr(transactions, "apply_operation", apply_then_interrupt)
+    assert main(["update"]) == 2
+    error = capsys.readouterr().err
+    assert "ScafUpdateConflictError:" in error
+    assert repr(target.name) in error and "hard link" in error
+    assert not (project / ".scaf/transactions").exists()
+    assert main(["status"]) == 0
+    assert snapshot(project) == before
+    assert target.samefile(other)
+    assert os.path.samestat(target.stat(), original)
+
+
+@pytest.mark.parametrize("at_new", [False, True], ids=["delete", "replace"])
+def test_case_rename_checks_hard_links_again_at_apply(
+    tmp_path, monkeypatch, capsys, at_new
+):
+    old, new = "old.txt", "OLD.txt"
+    parent = make_parent(tmp_path / "parent", files={old: "previous"})
+    project = create_project(parent, monkeypatch)
+    _rename_template(parent, old, new)
+    commit_files(parent, {f"template/{new}": "candidate"}, "Rename managed file")
+    target = project / (new if at_new else old)
+    if at_new:
+        scratch = project / "relocating"
+        (project / old).rename(scratch)
+        scratch.rename(target)
+    other = project / "personal.txt"
+    before = snapshot(project)
+    apply = transactions.apply_operation
+
+    def link_then_apply(root, identifier, op, progress):
+        if op.path == target.name:
+            os.link(target, other)
+        apply(root, identifier, op, progress)
+
+    monkeypatch.setattr(transactions, "apply_operation", link_then_apply)
+    assert main(["update"]) == 2
+    error = capsys.readouterr().err
+    assert target.name in error and "hard link" in error
+    assert not list((project / ".scaf/transactions").glob("*"))
+    assert snapshot(project) == {**before, other.name: before[target.name]}
+    assert target.samefile(other)
+
+
+def test_directory_case_rename_refuses_hard_linked_removal(
+    tmp_path, monkeypatch, capsys
+):
+    parent = make_parent(
+        tmp_path / "parent", files={"Docs/a": "keep", "Docs/z": "drop"}
+    )
+    project = create_project(parent, monkeypatch)
+    target = project / "Docs/z"
+    other = project / "personal.txt"
+    os.link(target, other)
+    before = snapshot(project)
+    _rename_template(parent, "Docs", "docs")
+    (parent / "template/docs/z").unlink()
+    git(parent, "add", "-A")
+    git(parent, "commit", "-m", "Rename directory and remove managed file")
+
+    assert main(["update"]) == 2
+    error = capsys.readouterr().err
+    assert "ScafUpdateConflictError:" in error
+    assert "'Docs/z'" in error and "hard link" in error
+    assert snapshot(project) == before
+    assert target.samefile(other)
+
+
+@pytest.mark.parametrize("delete", [False, True], ids=["replace", "delete"])
+def test_ordinary_managed_mutation_still_allows_hard_links(
+    tmp_path, monkeypatch, delete
+):
+    path = "managed.txt"
+    parent = make_parent(tmp_path / "parent", files={path: "previous"})
+    project = create_project(parent, monkeypatch)
+    target = project / path
+    other = project / "personal.txt"
+    os.link(target, other)
+    if delete:
+        git(parent, "rm", f"template/{path}")
+        git(parent, "commit", "-m", "Remove managed file")
+    else:
+        commit_files(parent, {f"template/{path}": "candidate"}, "Replace managed file")
+    assert main(["update"]) == 0
+    if delete:
+        assert not target.exists()
+    else:
+        assert target.read_text() == "candidate"
+        assert not target.samefile(other)
+    assert other.read_text() == "previous"
+
+
 def test_case_rename_does_not_move_unmanaged_contents(tmp_path, monkeypatch, capsys):
     parent = make_parent(tmp_path / "parent", files={"Docs/a": "previous"})
     project = create_project(parent, monkeypatch)

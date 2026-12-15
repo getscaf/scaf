@@ -55,6 +55,8 @@ def apply_operation(
                     scratch=scratch_name(identifier, op.number),
                     progress=progress,
                     before=op.backup,
+                    single_link=op.backup is not None
+                    and root.has_case_transition(op.path),
                 )
             else:
                 parent.delete_file(
