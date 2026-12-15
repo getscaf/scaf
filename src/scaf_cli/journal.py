@@ -4,18 +4,18 @@ import json
 import os
 import re
 from dataclasses import dataclass
+from functools import cached_property
 from typing import Literal
 
 from .errors import ScafTransactionError, ScafValidationError
 from .paths import (
+    SpellingTransitions,
     normalize_relative_path,
     path_key,
     path_prefixes,
     reserved_project_namespace,
-    same_spelling,
-    spelling_pairs,
 )
-from .reconciliation import directory_spelling_pairs, matches_managed
+from .reconciliation import matches_managed
 from .state_files import is_integer
 from .transaction_fs import Directory, FileSnapshot
 from .transaction_state import (
@@ -94,15 +94,20 @@ class Journal:
             self.previous, self.result, self.identifier, len(self.operations)
         )
 
+    @cached_property
+    def transitions(self) -> SpellingTransitions:
+        return SpellingTransitions.between(
+            (row.path for row in self.previous.state.files),
+            (row.path for row in self.result.state.files),
+        )
+
     def validate_operations(self) -> None:
         all_paths = {}
         prefixes = {}
         new_ancestors = set()
         previous = {row.path: row for row in self.previous.state.files}
         result = {row.path: row for row in self.result.state.files}
-        pairs = spelling_pairs(previous, result)
-        directory_pairs = directory_spelling_pairs(previous, result)
-        old_by_new = {new: old for old, new in pairs.items()}
+        old_by_new = {new: old for old, new in self.transitions.files.pairs.items()}
         deletes = {op.path for op in self.operations if op.kind == "delete"}
         writes = {op.path: op for op in self.operations if op.kind == "write"}
         backed_write_ancestors = {
@@ -116,18 +121,15 @@ class Journal:
         }
         allowed = {
             old: new
-            for old, new in pairs.items()
-            if not same_spelling(old, new)
-            and old in deletes
-            and new in writes
-            and writes[new].backup is None
+            for old, new in self.transitions.files.case_renames.items()
+            if old in deletes and new in writes and writes[new].backup is None
         }
-        for old, new in directory_pairs.items():
-            if (
-                same_spelling(old.rsplit("/", 1)[-1], new.rsplit("/", 1)[-1])
-                or renames.get(old) == new
-            ):
-                allowed[old] = new
+        allowed.update(self.transitions.directories.normalized_aliases)
+        allowed.update(
+            (old, new)
+            for old, new in self.transitions.directories.case_renames.items()
+            if renames.get(old) == new
+        )
 
         def register(prefix: str) -> None:
             other = prefixes.setdefault(path_key(prefix), prefix)
@@ -150,10 +152,7 @@ class Journal:
             if op.kind == "rename-dir":
                 source = managed_path(op.source)
                 if (
-                    directory_pairs.get(source) != op.path
-                    or same_spelling(
-                        source.rsplit("/", 1)[-1], op.path.rsplit("/", 1)[-1]
-                    )
+                    self.transitions.directories.case_renames.get(source) != op.path
                     or not any(path.startswith(op.path + "/") for path in writes)
                     # Rollback must empty the destination before reversing the move.
                     or path_key(op.path) in backed_write_ancestors

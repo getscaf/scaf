@@ -21,15 +21,13 @@ from .journal import (
     write_journal,
 )
 from .managed_paths import normalized_file_mode
-from .paths import path_key, path_prefixes, same_spelling, spelling_pairs
+from .paths import path_key, path_prefixes
 from .project_lock import LockedProject, require_project_lock
 from .reconciliation import (
     DeleteOperation,
     ReconciliationPlan,
     WriteOperation,
-    directory_spelling_pairs,
     matches_managed,
-    transition_alternates,
 )
 from .state_files import ProjectState
 from .transaction_fs import (
@@ -70,13 +68,10 @@ def _operations(
     allowed_mode: int,
 ) -> tuple[Operation, ...]:
     managed = {entry.path: entry for entry in previous.files}
-    result = {entry.path for entry in plan.result_state.files}
-    pairs = spelling_pairs(managed, result)
+    transitions = plan.transitions
+    pairs = transitions.files.pairs
     old_by_new = {new: old for old, new in pairs.items()}
-    directory_pairs = directory_spelling_pairs(managed, result)
-    probe = replace(
-        root, alternates=transition_alternates(root.path, {**directory_pairs, **pairs})
-    )
+    probe = replace(root, transitions=transitions.names)
     missing = set()
     operations = []
     mutations = sorted(
@@ -95,7 +90,7 @@ def _operations(
     }
     old_deletes = {path_key(path): path for path in deleted}
     existing_targets = set()
-    for old, new in sorted(directory_pairs.items()):
+    for old, new in sorted(transitions.directories.pairs.items()):
         if new not in written_directories:
             continue
         try:
@@ -104,7 +99,7 @@ def _operations(
                     continue
                 with parent.child(name) as directory:
                     existing_targets.add(new)
-                    if not same_spelling(Path(old).name, Path(new).name):
+                    if old in transitions.directories.case_renames:
                         _check_directory_shell(
                             directory, old, old_directories, old_deletes
                         )
@@ -136,7 +131,7 @@ def _operations(
             single_link = verify_inode or (
                 isinstance(op, WriteOperation)
                 and expected is not None
-                and probe.has_case_transition(path)
+                and probe.transition(path) == "case"
             )
             with probe.parent(path, name_check="transition", check_leaf=False) as (
                 parent,
@@ -357,17 +352,8 @@ def _validate_location(
 
 
 def _transaction_root(root: Directory, journal: Journal) -> Directory:
-    previous = {entry.path for entry in journal.previous.state.files}
-    result = {entry.path for entry in journal.result.state.files}
-    pairs = {
-        **directory_spelling_pairs(previous, result),
-        **spelling_pairs(previous, result),
-    }
-    return (
-        replace(root, alternates=transition_alternates(root.path, pairs))
-        if pairs
-        else root
-    )
+    names = journal.transitions.names
+    return replace(root, transitions=names) if names else root
 
 
 def commit_transaction(transaction: PreparedTransaction) -> None:

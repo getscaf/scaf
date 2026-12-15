@@ -1,7 +1,9 @@
 import unicodedata
 from collections.abc import Iterable, Iterator
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from fnmatch import fnmatchcase
+from pathlib import Path
+from typing import Literal
 
 from .errors import ScafValidationError
 
@@ -21,8 +23,20 @@ def path_prefixes(path: str) -> Iterator[str]:
     return ("/".join(parts[:end]) for end in range(1, len(parts)))
 
 
-def spelling_pairs(previous: Iterable[str], result: Iterable[str]) -> dict[str, str]:
-    """The old-to-new paths that change spelling but keep their canonical key."""
+@dataclass(frozen=True)
+class SpellingChanges:
+    case_renames: dict[str, str] = field(default_factory=dict)
+    normalized_aliases: dict[str, str] = field(default_factory=dict)
+
+    @property
+    def pairs(self) -> dict[str, str]:
+        return self.case_renames | self.normalized_aliases
+
+
+def spelling_pairs(
+    previous: Iterable[str], result: Iterable[str], *, leaf_only: bool = False
+) -> SpellingChanges:
+    """Pair unambiguous spellings of one key, classifying directory changes by leaf."""
 
     def unique(paths: Iterable[str]) -> dict[str, str]:
         groups: dict[str, set[str]] = {}
@@ -33,11 +47,51 @@ def spelling_pairs(previous: Iterable[str], result: Iterable[str]) -> dict[str, 
         }
 
     old = unique(previous)
-    return {
-        source: path
-        for key, path in unique(result).items()
-        if (source := old.get(key)) is not None and source != path
-    }
+    changes = SpellingChanges()
+    for key, path in unique(result).items():
+        source = old.get(key)
+        if source is None or source == path:
+            continue
+        left, right = (
+            (Path(source).name, Path(path).name) if leaf_only else (source, path)
+        )
+        if same_spelling(left, right):
+            changes.normalized_aliases[source] = path
+        else:
+            changes.case_renames[source] = path
+    return changes
+
+
+@dataclass(frozen=True)
+class NameTransition:
+    kind: Literal["normalization", "case"]
+    alternate: str
+
+
+@dataclass(frozen=True)
+class SpellingTransitions:
+    files: SpellingChanges = field(default_factory=SpellingChanges)
+    directories: SpellingChanges = field(default_factory=SpellingChanges)
+    names: dict[Path, NameTransition] = field(default_factory=dict)
+
+    @classmethod
+    def between(
+        cls, previous: Iterable[str], result: Iterable[str]
+    ) -> "SpellingTransitions":
+        previous, result = tuple(previous), tuple(result)
+        files = spelling_pairs(previous, result)
+        directories = spelling_pairs(
+            {prefix for path in previous for prefix in path_prefixes(path)},
+            {prefix for path in result for prefix in path_prefixes(path)},
+            leaf_only=True,
+        )
+        names = {}
+        for old, new in (directories.pairs | files.pairs).items():
+            left, right = Path(old), Path(new)
+            kind = "normalization" if same_spelling(left.name, right.name) else "case"
+            names[left] = NameTransition(kind, right.name)
+            names[right] = NameTransition(kind, left.name)
+        return cls(files, directories, names)
 
 
 def normalize_relative_path(raw: str, field: str) -> str:

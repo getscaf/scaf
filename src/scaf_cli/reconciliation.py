@@ -9,20 +9,19 @@ import hashlib
 import stat
 from collections.abc import Iterable, Mapping
 from contextlib import nullcontext
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from .errors import ScafUpdateConflictError, ScafValidationError
 from .inventory import FileRecord
 from .managed_paths import normalized_file_mode
 from .paths import (
+    NameTransition,
+    SpellingTransitions,
     case_alias_groups,
     normalize_relative_path,
     path_key,
-    path_prefixes,
     reserved_project_namespace,
-    same_spelling,
-    spelling_pairs,
 )
 from .state_files import ManagedFileState, ProjectState
 from .transaction_fs import (
@@ -68,6 +67,7 @@ ReconciliationOperation = (
 class ReconciliationPlan:
     operations: tuple[ReconciliationOperation, ...]
     result_state: ProjectState
+    transitions: SpellingTransitions = field(default_factory=SpellingTransitions)
 
 
 def _same_managed_file(left: FileSnapshot | None, right: FileSnapshot) -> bool:
@@ -92,7 +92,8 @@ def read_snapshot(
     inspection: PathInspection,
     name_check: NameCheck = "alias",
     root_fd: int | None = None,
-    alternates: Mapping[Path, str] | None = None,
+    transitions: Mapping[Path, NameTransition] | None = None,
+    probe_transitions_in_parents: bool = False,
 ) -> FileSnapshot | None:
     """Read a regular managed path, or return None for an absent one.
 
@@ -113,8 +114,12 @@ def read_snapshot(
         else nullcontext(Directory(root_fd, root, inspection=inspection))
     )
     with root_context as directory:
-        if alternates is not None:
-            directory = replace(directory, alternates=alternates)
+        if transitions:
+            directory = replace(directory, transitions=transitions)
+        if probe_transitions_in_parents and directory.transition(
+            path, ancestors_only=True
+        ):
+            name_check = "transition"
         with directory.parent(path, name_check=name_check, check_leaf=False) as (
             parent,
             name,
@@ -155,23 +160,6 @@ def _mark_transitions(
                     conflicts.setdefault(
                         path, f"Managed file/directory transition with {parent!r}."
                     )
-
-
-def directory_spelling_pairs(
-    previous: Iterable[str], result: Iterable[str]
-) -> dict[str, str]:
-    return spelling_pairs(
-        {prefix for path in previous for prefix in path_prefixes(path)},
-        {prefix for path in result for prefix in path_prefixes(path)},
-    )
-
-
-def transition_alternates(root: Path, pairs: Mapping[str, str]) -> dict[Path, str]:
-    return {
-        root / path: Path(other).name
-        for old, new in pairs.items()
-        for path, other in ((old, new), (new, old))
-    }
 
 
 def _plan_spelling_change(
@@ -272,11 +260,9 @@ def plan_reconciliation(
     _mark_candidate_case_collisions(result_files, conflicts)
     _mark_transitions(previous, result_files, conflicts)
 
-    pairs = spelling_pairs(previous, result_files)
+    transitions = SpellingTransitions.between(previous, result_files)
+    pairs = transitions.files.pairs
     old_by_new = {new: old for old, new in pairs.items()}
-    alternates = transition_alternates(
-        current_root, {**directory_spelling_pairs(previous, result_files), **pairs}
-    )
     operations = []
     inspection = PathInspection()
     for path in sorted(previous.keys() | result_files.keys()):
@@ -290,7 +276,7 @@ def plan_reconciliation(
         if prior_path in conflicts:
             continue
         try:
-            if not same_spelling(prior_path, path):
+            if prior_path in transitions.files.case_renames:
                 assert incoming is not None
                 before, at_new = (
                     read_snapshot(
@@ -298,7 +284,7 @@ def plan_reconciliation(
                         name,
                         inspection=inspection,
                         name_check="transition",
-                        alternates=alternates,
+                        transitions=transitions.names,
                     )
                     for name in (prior_path, path)
                 )
@@ -318,21 +304,13 @@ def plan_reconciliation(
             sibling = None
             try:
                 try:
-                    transitioning_parent = any(
-                        current_root / prefix in alternates
-                        for prefix in path_prefixes(path)
-                    )
                     current = read_snapshot(
                         current_root,
                         path,
                         inspection=inspection,
-                        name_check=(
-                            "transition"
-                            if prior_path != path
-                            or (transitioning_parent and path not in previous)
-                            else "alias"
-                        ),
-                        alternates=alternates,
+                        name_check="transition" if prior_path != path else "alias",
+                        transitions=transitions.names,
+                        probe_transitions_in_parents=path not in previous,
                     )
                 except PathSiblingError as error:
                     if path not in previous:
@@ -385,4 +363,4 @@ def plan_reconciliation(
         candidate_state,
         files=tuple(result_files[path] for path in sorted(result_files)),
     )
-    return ReconciliationPlan(tuple(operations), result_state)
+    return ReconciliationPlan(tuple(operations), result_state, transitions)

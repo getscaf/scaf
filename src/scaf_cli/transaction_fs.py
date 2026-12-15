@@ -13,7 +13,7 @@ from typing import Literal
 
 from .errors import ScafTransactionError, ScafValidationError
 from .managed_paths import DIRECTORY_FLAGS, require_same_directory, rmdir_verified
-from .paths import path_key, path_prefixes, same_spelling
+from .paths import NameTransition, path_key, path_prefixes
 
 
 @dataclass(frozen=True)
@@ -304,7 +304,7 @@ class Directory:
     # Inspection reports the original errors instead of transaction diagnostics.
     inspection: PathInspection | None = None
     # Read-only probes may see the other side of a planned spelling transition.
-    alternates: Mapping[Path, str] | None = None
+    transitions: Mapping[Path, NameTransition] | None = None
 
     def entry(self, name: str) -> os.stat_result | None:
         try:
@@ -315,14 +315,19 @@ class Directory:
     def names(self) -> list[str]:
         return sorted(os.listdir(self.fd))
 
-    def has_case_transition(self, path: str) -> bool:
-        if self.alternates:
-            for relative in (*path_prefixes(path), path):
-                target = self.path / relative
-                other = self.alternates.get(target)
-                if other is not None and not same_spelling(target.name, other):
-                    return True
-        return False
+    def transition(
+        self, path: str, *, ancestors_only: bool = False
+    ) -> Literal["normalization", "case"] | None:
+        kind = None
+        if self.transitions:
+            paths = tuple(path_prefixes(path))
+            for relative in paths if ancestors_only else (*paths, path):
+                change = self.transitions.get(Path(relative))
+                if change is not None:
+                    if change.kind == "case":
+                        return "case"
+                    kind = change.kind
+        return kind
 
     def _diagnostic(self, action: str, path: Path):
         return describe(action, path) if self.inspection is None else nullcontext()
@@ -383,7 +388,7 @@ class Directory:
                 )
             require_same_directory(expected, os.fstat(fd), name)
             directory = Directory(
-                fd, self.path / name, self, self.inspection, self.alternates
+                fd, self.path / name, self, self.inspection, self.transitions
             )
             if not inspecting:  # Inspections re-verify the whole path after reading.
                 self.verify_child(directory)
@@ -421,7 +426,12 @@ class Directory:
             yield parent, name
 
     def check_name(
-        self, name: str, name_check: NameCheck, *, alternate: str | None = None
+        self,
+        name: str,
+        name_check: NameCheck,
+        *,
+        alternate: str | None = None,
+        transition: NameTransition | None = None,
     ) -> bool:
         entries = (
             self.inspection.spellings(self, path_key(name))
@@ -429,18 +439,24 @@ class Directory:
             else os.listdir(self.fd)
         )
         if name_check == "transition":
-            other = (self.alternates or {}).get(self.path / name)
-            if other is not None and same_spelling(name, other):
+            if transition is None and self.transitions:
+                root = self
+                while root.ancestor is not None:
+                    root = root.ancestor
+                transition = self.transitions.get(
+                    self.path.relative_to(root.path) / name
+                )
+            if transition is not None and transition.kind == "normalization":
                 return _check_entry_name(
-                    self.fd, name, "alias", entries, equivalent=other
+                    self.fd, name, "alias", entries, equivalent=transition.alternate
                 )
             try:
                 return _check_entry_name(self.fd, name, "alias", entries)
             except PathSpellingError:
                 # Never follow the alias, and never accept simultaneous entries
                 # or a third spelling. The intended counterpart must be exact.
-                if other is None or not _check_entry_name(
-                    self.fd, other, "alias", entries
+                if transition is None or not _check_entry_name(
+                    self.fd, transition.alternate, "alias", entries
                 ):
                     raise
                 return False
