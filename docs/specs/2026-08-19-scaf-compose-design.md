@@ -759,6 +759,8 @@ For each managed file:
 
 This update model is intentionally conservative. It favors preserving user edits and surfacing conflicts over attempting semantic merges.
 
+If an exact managed entry (file or parent directory) has an unmanaged spelling sibling, Scaf leaves both entries alone. The sibling blocks a managed file write or delete, but does not block state-only changes, including dropping a managed file already deleted locally and in the template.
+
 ### 11.4 Parent Tasks During Update
 
 Parent `_tasks` do not run during `scaf update` in v1. Task side effects are not tracked as Scaf-managed output and may cause future update conflicts.

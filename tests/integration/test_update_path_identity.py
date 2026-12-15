@@ -1,3 +1,4 @@
+import json
 import os
 import unicodedata
 
@@ -205,6 +206,33 @@ def test_managed_path_with_unmanaged_spelling_sibling(
         assert repr(name) in error and repr(alias) in error
         assert snapshot(project) == before
         assert not (project / ".scaf/transactions").exists()
+
+
+def test_drop_missing_managed_file_next_to_unmanaged_directory(tmp_path, monkeypatch):
+    path = "docs/a.txt"
+    parent = make_parent(tmp_path / "parent", files={path: "managed"})
+    project = create_project(parent, monkeypatch)
+    (project / path).unlink()
+    neighbor = project / "Docs"
+    try:
+        neighbor.mkdir()
+    except FileExistsError:
+        pytest.skip("requires a filesystem that stores both spellings separately")
+    local = neighbor / "a.txt"
+    local.write_text("unmanaged")
+    original_stat = local.stat()
+
+    (parent / "template" / path).unlink()
+    commit_files(parent, {}, "Remove managed file")
+
+    assert main(["update"]) == 0
+    state = json.loads((project / ".scaf/state.json").read_text())
+    assert path not in {entry["path"] for entry in state["files"]}
+    assert list((project / "docs").iterdir()) == []
+    assert list(neighbor.iterdir()) == [local]
+    assert local.read_text() == "unmanaged"
+    assert os.path.samestat(local.stat(), original_stat)
+    assert local.stat().st_mtime_ns == original_stat.st_mtime_ns
 
 
 @pytest.mark.parametrize(

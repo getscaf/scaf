@@ -272,8 +272,8 @@ def plan_reconciliation(
                 result_files.get(path),
                 spelling_changed=spelling_changed,
             )
-            if sibling is not None and not isinstance(
-                operation, (KeepOperation, StateOnlyOperation)
+            if sibling is not None and isinstance(
+                operation, (WriteOperation, DeleteOperation)
             ):
                 raise sibling
         except ScafValidationError as error:
