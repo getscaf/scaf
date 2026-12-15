@@ -21,6 +21,7 @@ from .paths import (
     path_key,
     path_prefixes,
     reserved_project_namespace,
+    same_spelling,
     spelling_pairs,
 )
 from .state_files import ManagedFileState, ProjectState
@@ -285,10 +286,11 @@ def plan_reconciliation(
         incoming = (
             FileSnapshot(record.content, stat.S_IMODE(record.mode)) if record else None
         )
+        prior_path = old_by_new.get(path, path)
+        if prior_path in conflicts:
+            continue
         try:
-            if (old := old_by_new.get(path)) is not None:
-                if old in conflicts:
-                    continue
+            if not same_spelling(prior_path, path):
                 assert incoming is not None
                 before, at_new = (
                     read_snapshot(
@@ -298,13 +300,13 @@ def plan_reconciliation(
                         name_check="transition",
                         alternates=alternates,
                     )
-                    for name in (old, path)
+                    for name in (prior_path, path)
                 )
                 operations.extend(
                     _plan_spelling_change(
-                        old,
+                        prior_path,
                         path,
-                        previous[old],
+                        previous[prior_path],
                         before,
                         at_new,
                         incoming,
@@ -326,7 +328,8 @@ def plan_reconciliation(
                         inspection=inspection,
                         name_check=(
                             "transition"
-                            if transitioning_parent and path not in previous
+                            if prior_path != path
+                            or (transitioning_parent and path not in previous)
                             else "alias"
                         ),
                         alternates=alternates,
@@ -340,7 +343,7 @@ def plan_reconciliation(
                         current_root, path, inspection=inspection, name_check="spelling"
                     )
             except PathSpellingError:
-                if path not in previous:
+                if prior_path not in previous:
                     raise
                 # Treat a local spelling change as a modification, not as a
                 # deletion or as a byte-for-byte match. Do not read the alias.
@@ -348,7 +351,7 @@ def plan_reconciliation(
                 spelling_changed = True
             operation = _plan_path(
                 path,
-                previous.get(path),
+                previous.get(prior_path),
                 current,
                 incoming,
                 result_files.get(path),

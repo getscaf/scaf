@@ -12,6 +12,7 @@ from .paths import (
     path_key,
     path_prefixes,
     reserved_project_namespace,
+    same_spelling,
     spelling_pairs,
 )
 from .reconciliation import directory_spelling_pairs, matches_managed
@@ -110,11 +111,14 @@ class Journal:
         allowed = {
             old: new
             for old, new in pairs.items()
-            if old in deletes and new in writes and writes[new].backup is None
+            if not same_spelling(old, new)
+            and old in deletes
+            and new in writes
+            and writes[new].backup is None
         }
         for old, new in directory_pairs.items():
             if (
-                old.rsplit("/", 1)[-1] == new.rsplit("/", 1)[-1]
+                same_spelling(old.rsplit("/", 1)[-1], new.rsplit("/", 1)[-1])
                 or renames.get(old) == new
             ):
                 allowed[old] = new
@@ -141,7 +145,9 @@ class Journal:
                 source = managed_path(op.source)
                 if (
                     directory_pairs.get(source) != op.path
-                    or source.rsplit("/", 1)[-1] == op.path.rsplit("/", 1)[-1]
+                    or same_spelling(
+                        source.rsplit("/", 1)[-1], op.path.rsplit("/", 1)[-1]
+                    )
                     or not any(path.startswith(op.path + "/") for path in writes)
                     or op.directory_inode is None
                 ):

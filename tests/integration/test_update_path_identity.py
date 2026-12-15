@@ -92,6 +92,109 @@ def _rename_template(parent, old, new):
     git(parent, "mv", scratch, f"template/{new}")
 
 
+@pytest.mark.parametrize("model", ["normalizing", "native"])
+@pytest.mark.parametrize("action", ["unchanged", "replace", "rename", "crash-delete"])
+def test_candidate_normalizes_parent(tmp_path, monkeypatch, capsys, model, action):
+    old_parent = "Données"
+    new_parent = unicodedata.normalize("NFD", old_parent)
+    old = f"{old_parent}/guide.md"
+    renaming = action in {"rename", "crash-delete"}
+    new = f"{new_parent}/{'GUIDE.md' if renaming else 'guide.md'}"
+    if model == "native":
+        probe = tmp_path / old_parent
+        probe.mkdir()
+        if (
+            not (tmp_path / new_parent).is_dir()
+            or not (tmp_path / old_parent.lower()).is_dir()
+        ):
+            pytest.skip("requires native normalization-insensitive casefold lookup")
+
+    parent = make_parent(tmp_path / "parent", files={old: "previous"})
+    project = create_project(parent, monkeypatch)
+    old_directory = (project / old_parent).stat()
+    old_file = (project / old).stat()
+    before = snapshot(project)
+    assert {
+        row["path"] for row in json.loads(before[".scaf/state.json"][0])["files"]
+    } == {old}
+    _rename_template(parent, old_parent, new_parent)
+    if renaming:
+        _rename_template(parent, f"{new_parent}/guide.md", new)
+    candidate = "candidate" if action == "replace" else "previous"
+    commit_files(parent, {f"template/{new}": candidate}, "Normalize rendered parent")
+    if model != "native":
+        _model_project_aliases(monkeypatch, project, model)
+
+    apply = transactions.apply_operation
+
+    def apply_without_moving(root, identifier, op, progress):
+        assert op.kind != "rename-dir"
+        apply(root, identifier, op, progress)
+
+    if action == "crash-delete":
+
+        def apply_then_crash(root, identifier, op, progress):
+            apply(root, identifier, op, progress)
+            if op.kind == "delete":
+                raise _InterruptedUpdate()
+
+        with monkeypatch.context() as fault:
+            fault.setattr(transactions, "apply_operation", apply_then_crash)
+            with pytest.raises(_InterruptedUpdate):
+                main(["update"])
+        assert not (project / old).exists()
+        assert list((project / ".scaf/transactions").glob("*.prepared"))
+        assert main(["status"]) == 0
+        assert "Local changes (potential update conflicts):\n  (none)\n" in (
+            capsys.readouterr().out
+        )
+        assert snapshot(project) == before
+        assert not list((project / ".scaf/transactions").glob("*"))
+
+    monkeypatch.setattr(transactions, "apply_operation", apply_without_moving)
+    assert main(["update"]) == 0
+    assert os.path.samestat((project / old_parent).stat(), old_directory)
+    assert snapshot(project)[f"{old_parent}/{new.rsplit('/', 1)[-1]}"][0] == (
+        candidate.encode()
+    )
+    if action == "unchanged":
+        assert os.path.samestat((project / old).stat(), old_file)
+    state = json.loads((project / ".scaf/state.json").read_text())
+    assert {row["path"] for row in state["files"]} == {new}
+    capsys.readouterr()
+    assert main(["status"]) == 0
+    assert "Local changes (potential update conflicts):\n  (none)\n" in (
+        capsys.readouterr().out
+    )
+
+
+@pytest.mark.parametrize("directory", [False, True], ids=["file", "directory"])
+def test_distinct_normalized_entries_are_not_one_path(
+    tmp_path, monkeypatch, capsys, directory
+):
+    original = "Données" if directory else "café.txt"
+    normalized = unicodedata.normalize("NFD", original)
+    leaf = "/guide.md" if directory else ""
+    old, new = original + leaf, normalized + leaf
+    parent = make_parent(tmp_path / "parent", files={old: "identical"})
+    project = create_project(parent, monkeypatch)
+    try:
+        if directory:
+            (project / normalized).mkdir()
+        os.link(project / old, project / new)
+    except FileExistsError:
+        pytest.skip("requires a filesystem that stores both spellings separately")
+
+    _rename_template(parent, original, normalized)
+    git(parent, "commit", "-m", "Normalize path")
+    before = snapshot(project)
+    assert main(["update"]) == 2
+    assert "do not identify one entry" in capsys.readouterr().err
+    assert snapshot(project) == before
+    assert (project / old).samefile(project / new)
+    assert not (project / ".scaf/transactions").exists()
+
+
 @pytest.mark.parametrize("model", ["sensitive", "insensitive", "normalizing"])
 @pytest.mark.parametrize("directory", [False, True], ids=["file", "directory"])
 @pytest.mark.parametrize(

@@ -6,6 +6,11 @@ from fnmatch import fnmatchcase
 from .errors import ScafValidationError
 
 
+def same_spelling(left: str, right: str) -> bool:
+    """Compare exact spellings, ignoring only Unicode normalization."""
+    return unicodedata.normalize("NFC", left) == unicodedata.normalize("NFC", right)
+
+
 def path_key(name: str) -> str:
     """Compare canonically equivalent spellings without changing output names."""
     return unicodedata.normalize("NFC", name).casefold()

@@ -13,7 +13,7 @@ from typing import Literal
 
 from .errors import ScafTransactionError, ScafValidationError
 from .managed_paths import DIRECTORY_FLAGS, require_same_directory, rmdir_verified
-from .paths import path_key
+from .paths import path_key, same_spelling
 
 
 @dataclass(frozen=True)
@@ -108,10 +108,18 @@ def _check_entry_name(
     entries: Collection[str],
     *,
     alternate: str | None = None,
+    equivalent: str | None = None,
 ) -> bool:
-    exact_entry = (
-        name if name in entries else _normalization_match(parent_fd, name, entries)
-    )
+    def listed_name(spelling: str) -> str | None:
+        if spelling in entries:
+            return spelling
+        return _normalization_match(parent_fd, spelling, entries)
+
+    exact_entry = listed_name(name)
+    if equivalent is not None and exact_entry != listed_name(equivalent):
+        raise ScafValidationError(
+            f"Normalized spellings {name!r} and {equivalent!r} do not identify one entry."
+        )
     exact = exact_entry is not None
     if check == "exact" or (check == "spelling" and exact):
         return exact
@@ -413,6 +421,10 @@ class Directory:
         )
         if name_check == "transition":
             other = (self.alternates or {}).get(self.path / name)
+            if other is not None and same_spelling(name, other):
+                return _check_entry_name(
+                    self.fd, name, "alias", entries, equivalent=other
+                )
             try:
                 return _check_entry_name(self.fd, name, "alias", entries)
             except PathSpellingError:

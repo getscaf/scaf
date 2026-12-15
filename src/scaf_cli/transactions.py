@@ -21,7 +21,7 @@ from .journal import (
     write_journal,
 )
 from .managed_paths import normalized_file_mode
-from .paths import path_key, path_prefixes, spelling_pairs
+from .paths import path_key, path_prefixes, same_spelling, spelling_pairs
 from .project_lock import LockedProject, require_project_lock
 from .reconciliation import (
     DeleteOperation,
@@ -98,7 +98,7 @@ def _operations(
                     continue
                 with parent.child(name) as directory:
                     existing_targets.add(new)
-                    if Path(old).name != Path(new).name:
+                    if not same_spelling(Path(old).name, Path(new).name):
                         _check_directory_shell(
                             directory, old, old_directories, old_deletes
                         )
