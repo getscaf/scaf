@@ -1,6 +1,7 @@
 import json
 import os
 import unicodedata
+from stat import S_IMODE
 
 import pytest
 from support.git_repositories import commit_files, git
@@ -90,6 +91,33 @@ def _rename_template(parent, old, new):
     scratch = "template/relocating"
     git(parent, "mv", f"template/{old}", scratch)
     git(parent, "mv", scratch, f"template/{new}")
+
+
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        ("secrets.env", "SECRETS.env"),
+        ("Conf/secrets.env", "conf/secrets.env"),
+        ("secrets.env", "secrets.env"),
+    ],
+    ids=["file-rename", "directory-rename", "replacement"],
+)
+def test_update_keeps_private_mode(tmp_path, monkeypatch, capsys, old, new):
+    parent = make_parent(tmp_path / "parent", files={old: "TOKEN=1"})
+    project = create_project(parent, monkeypatch)
+    (project / old).chmod(0o600)
+    if old != new:
+        _rename_template(parent, old.split("/")[0], new.split("/")[0])
+        git(parent, "commit", "-m", "Rename managed path")
+    else:
+        commit_files(parent, {f"template/{new}": "TOKEN=2"}, "Replace managed file")
+
+    previous_umask = os.umask(0o022)
+    try:
+        assert main(["update"]) == 0, capsys.readouterr().err
+    finally:
+        os.umask(previous_umask)
+    assert S_IMODE((project / new).stat().st_mode) == 0o600
 
 
 @pytest.mark.parametrize("model", ["normalizing", "native"])

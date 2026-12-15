@@ -182,13 +182,6 @@ def _operations(
                         ):
                             missing.add(prefix)
             candidate = op.candidate if isinstance(op, WriteOperation) else None
-            if candidate is not None:
-                # Use the same live snapshot for the write mode and the backup.
-                if snapshot is None:
-                    mode = candidate.mode & allowed_mode
-                else:
-                    mode = _replacement_mode(snapshot.mode, candidate.mode)
-                candidate = replace(candidate, mode=mode)
             operations.append(
                 Operation(
                     0,
@@ -203,6 +196,19 @@ def _operations(
             raise ScafUpdateConflictError(
                 f"Cannot prepare update for {op.path!r}: {error}"
             ) from None
+    # The new spelling can sort before its corresponding delete. Use the
+    # journal snapshots only after preparation has captured them all.
+    deleted_snapshots = {op.path: op.backup for op in operations if op.kind == "delete"}
+    for index, op in enumerate(operations):
+        if op.candidate is None:
+            continue
+        live = op.backup or deleted_snapshots.get(old_by_new.get(op.path))
+        mode = (
+            op.candidate.mode & allowed_mode
+            if live is None
+            else _replacement_mode(live.mode, op.candidate.mode)
+        )
+        operations[index] = replace(op, candidate=replace(op.candidate, mode=mode))
     operations.extend(Operation(0, "mkdir", path) for path in missing)
     return tuple(
         replace(op, number=number)
