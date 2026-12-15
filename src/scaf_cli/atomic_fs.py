@@ -23,18 +23,25 @@ def creation_mode(mode: int) -> int:
 
 
 def rename_directory_noreplace(
-    source: Path, destination: Path, *, parent_fd: int | None = None
+    source: Path,
+    destination: Path,
+    *,
+    parent_fd: int | None = None,
+    require_descriptor: bool = False,
 ) -> None:
     """Commit a directory without replacing even an empty destination.
 
     With a shared parent fd, only the basenames are used. The source path
-    must name the resolved parent for the macOS path-only exclusive primitive.
+    must name the resolved parent for the macOS path-only exclusive primitive,
+    which a managed-path transaction can disallow.
     """
     unsupported = (
         f"Destination filesystem does not support exclusive directory rename for '{destination}'. "
         "Select a local filesystem that supports no-replace rename."
     )
-    if sys.platform not in {"linux", "darwin"}:
+    if sys.platform not in {"linux", "darwin"} or (
+        require_descriptor and parent_fd is None
+    ):
         raise ScafTransactionError(unsupported)
 
     src, dst = os.fsencode(source), os.fsencode(destination)
@@ -66,6 +73,8 @@ def rename_directory_noreplace(
                 src, dst = os.fsencode(source.name), os.fsencode(destination.name)
             flag = _RENAME_NOREPLACE if sys.platform == "linux" else _RENAME_EXCL
             args = (fd, src, fd, dst, flag)
+        elif require_descriptor:
+            raise ScafTransactionError(unsupported)
         else:
             if parent_fd is not None:
                 dst = os.fsencode(source.with_name(destination.name))

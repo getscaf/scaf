@@ -368,8 +368,8 @@ def test_restore_rechecks_new_file_spelling_after_rollback_check(
     alias = target.with_name(target.name.upper())
     check = transactions.check_restore_operation
 
-    def check_then_rename(root, op, progress):
-        check(root, op, progress)
+    def check_then_rename(root, op, progress, identifier):
+        check(root, op, progress, identifier)
         if op.path == path:
             target.rename(alias)
 

@@ -7,8 +7,14 @@ from dataclasses import dataclass
 from typing import Literal
 
 from .errors import ScafTransactionError, ScafValidationError
-from .paths import normalize_relative_path, path_key, reserved_project_namespace
-from .reconciliation import matches_managed
+from .paths import (
+    normalize_relative_path,
+    path_key,
+    path_prefixes,
+    reserved_project_namespace,
+    spelling_pairs,
+)
+from .reconciliation import directory_spelling_pairs, matches_managed
 from .state_files import is_integer
 from .transaction_fs import Directory, FileSnapshot
 from .transaction_state import (
@@ -43,10 +49,13 @@ def managed_path(path: str) -> str:
 @dataclass(frozen=True)
 class Operation:
     number: int
-    kind: Literal["mkdir", "write", "delete"]
+    kind: Literal["mkdir", "write", "delete", "rename-dir"]
     path: str
     backup: FileSnapshot | None = None
     candidate: FileSnapshot | None = None
+    source: str | None = None
+    directory_inode: tuple[int, int] | None = None
+    delete_inode: tuple[int, int] | None = None
 
     def record(self) -> dict:
         fields = {
@@ -62,6 +71,12 @@ class Operation:
                 candidate=f"candidates/{self.number}",
                 candidate_mode=self.candidate.mode,
             )
+        if self.kind == "rename-dir":
+            fields.update(
+                source=self.source, directory_inode=list(self.directory_inode)
+            )
+        if self.delete_inode is not None:
+            fields["delete_inode"] = list(self.delete_inode)
         return fields
 
 
@@ -84,17 +99,55 @@ class Journal:
         new_ancestors = set()
         previous = {row.path: row for row in self.previous.state.files}
         result = {row.path: row for row in self.result.state.files}
+        pairs = spelling_pairs(previous, result)
+        directory_pairs = directory_spelling_pairs(previous, result)
+        old_by_new = {new: old for old, new in pairs.items()}
+        deletes = {op.path for op in self.operations if op.kind == "delete"}
+        writes = {op.path: op for op in self.operations if op.kind == "write"}
+        renames = {
+            op.source: op.path for op in self.operations if op.kind == "rename-dir"
+        }
+        allowed = {
+            old: new
+            for old, new in pairs.items()
+            if old in deletes and new in writes and writes[new].backup is None
+        }
+        for old, new in directory_pairs.items():
+            if (
+                old.rsplit("/", 1)[-1] == new.rsplit("/", 1)[-1]
+                or renames.get(old) == new
+            ):
+                allowed[old] = new
+
+        def register(prefix: str) -> None:
+            other = prefixes.setdefault(path_key(prefix), prefix)
+            if (
+                prefix != other
+                and allowed.get(prefix) != other
+                and allowed.get(other) != prefix
+            ):
+                raise ScafValidationError("Case-colliding operation paths.")
+
         for op in self.operations:
-            parts = managed_path(op.path).split("/")
-            for end in range(1, len(parts) + 1):
-                prefix = "/".join(parts[:end])
-                if prefix != prefixes.setdefault(path_key(prefix), prefix):
-                    raise ScafValidationError("Case-colliding operation paths.")
-                if end < len(parts) and op.kind == "write" and op.backup is None:
+            for prefix in path_prefixes(managed_path(op.path)):
+                register(prefix)
+                if op.kind == "write" and op.backup is None:
                     new_ancestors.add(prefix)
+            register(op.path)
             if op.path in all_paths:
                 raise ScafValidationError("Duplicate project paths in journal.")
             all_paths[op.path] = op.kind
+            if op.kind == "rename-dir":
+                source = managed_path(op.source)
+                if (
+                    directory_pairs.get(source) != op.path
+                    or source.rsplit("/", 1)[-1] == op.path.rsplit("/", 1)[-1]
+                    or not any(path.startswith(op.path + "/") for path in writes)
+                    or op.directory_inode is None
+                ):
+                    raise ScafValidationError("Invalid directory spelling transition.")
+                for prefix in (*path_prefixes(source), source):
+                    register(prefix)
             if op.kind == "write" and (
                 op.path not in result
                 or not matches_managed(op.candidate, result[op.path])
@@ -104,8 +157,18 @@ class Journal:
                 )
             if op.kind == "delete" and op.path in result:
                 raise ScafValidationError("Journal deletion is still in result state.")
-            if op.kind != "mkdir":
+            if op.kind == "delete" and (op.delete_inode is not None) != (
+                op.path in allowed
+                or any(prefix in renames for prefix in path_prefixes(op.path))
+            ):
+                raise ScafValidationError("Invalid identity for journal deletion.")
+            if op.kind in {"write", "delete"}:
                 managed = previous.get(op.path)
+                if (
+                    op.kind == "write"
+                    and (old := old_by_new.get(op.path)) not in deletes
+                ):
+                    managed = managed or previous.get(old)
                 if (op.backup is None) != (managed is None) or (
                     managed is not None and not matches_managed(op.backup, managed)
                 ):
@@ -120,30 +183,36 @@ class Journal:
             parts = path.split("/")
             for end in range(1, len(parts)):
                 ancestor = all_paths.get("/".join(parts[:end]))
-                if ancestor is not None and ancestor != "mkdir":
+                if ancestor is not None and ancestor not in {"mkdir", "rename-dir"}:
                     raise ScafValidationError("Journal file used as an ancestor.")
-        if _ordered(self.operations) != self.operations:
+        if order_operations(self.operations) != self.operations:
             raise ScafValidationError("Unexpected project operation order.")
 
 
-def _ordered(operations: tuple[Operation, ...]) -> tuple[Operation, ...]:
-    return tuple(
-        sorted(
-            operations,
-            key=lambda op: (
-                op.kind != "mkdir",
-                op.path.count("/") if op.kind == "mkdir" else 0,
-                op.path,
-            ),
-        )
-    )
+def order_operations(operations: tuple[Operation, ...]) -> tuple[Operation, ...]:
+    writes = {path_key(op.path) for op in operations if op.kind == "write"}
+    sources = {op.source for op in operations if op.kind == "rename-dir"}
+
+    def priority(op):
+        if op.kind == "delete" and (
+            path_key(op.path) in writes
+            or any(p in sources for p in path_prefixes(op.path))
+        ):
+            return 0, 0, op.path
+        if op.kind == "rename-dir":
+            return 1, op.path.count("/"), op.path
+        if op.kind == "mkdir":
+            return 2, op.path.count("/"), op.path
+        return 3, 0, op.path
+
+    return tuple(sorted(operations, key=priority))
 
 
 def _created_entries(operations: tuple[Operation, ...]) -> list[dict[str, str]]:
     return [
         {"path": op.path, "kind": "directory" if op.kind == "mkdir" else "file"}
         for op in operations
-        if op.backup is None
+        if op.backup is None and op.kind != "rename-dir"
     ]
 
 
@@ -213,7 +282,7 @@ def _read_operations(
             raise ScafValidationError("Invalid, duplicate, or unordered operation ID.")
         kind, existed = row.get("kind"), row.get("existed")
         if not isinstance(existed, bool) or not (
-            (kind == "mkdir" and not existed)
+            (kind in ("mkdir", "rename-dir") and not existed)
             or (kind == "delete" and existed)
             or kind == "write"
         ):
@@ -223,6 +292,10 @@ def _read_operations(
             fields.update(("backup", "backup_mode"))
         if kind == "write":
             fields.update(("candidate", "candidate_mode"))
+        if kind == "rename-dir":
+            fields.update(("source", "directory_inode"))
+        if kind == "delete" and "delete_inode" in row:
+            fields.add("delete_inode")
         if row.keys() != fields:
             raise ScafValidationError("Unexpected operation fields.")
         path = managed_path(row["path"])
@@ -232,7 +305,17 @@ def _read_operations(
             if kind == "write"
             else None
         )
-        operations.append(Operation(number, kind, path, backup, candidate))
+        source = inode = delete_inode = None
+        if kind == "rename-dir":
+            source = managed_path(row["source"])
+            inode = _read_inode(row["directory_inode"])
+        if "delete_inode" in fields:
+            delete_inode = _read_inode(row["delete_inode"])
+        operations.append(
+            Operation(
+                number, kind, path, backup, candidate, source, inode, delete_inode
+            )
+        )
     if set(backups.names()) != {
         str(op.number) for op in operations if op.backup is not None
     }:
@@ -242,6 +325,16 @@ def _read_operations(
     }:
         raise ScafValidationError("Unexpected candidate entries.")
     return tuple(operations)
+
+
+def _read_inode(value: object) -> tuple[int, int]:
+    if (
+        not isinstance(value, list)
+        or len(value) != 2
+        or not all(is_integer(part) and part >= 0 for part in value)
+    ):
+        raise ScafValidationError("Invalid recorded path identity.")
+    return tuple(value)
 
 
 def read_journal(directory: Directory, identifier: str) -> Journal:

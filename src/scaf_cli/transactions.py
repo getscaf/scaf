@@ -1,5 +1,6 @@
 """Prepare, apply, and roll back a recoverable Compose update."""
 
+import os
 import secrets
 from collections.abc import Iterator
 from contextlib import closing, contextmanager
@@ -15,16 +16,20 @@ from .journal import (
     Operation,
     journal_name,
     managed_path,
+    order_operations,
     read_journal,
     write_journal,
 )
 from .managed_paths import normalized_file_mode
+from .paths import path_key, path_prefixes, spelling_pairs
 from .project_lock import LockedProject, require_project_lock
 from .reconciliation import (
     DeleteOperation,
     ReconciliationPlan,
     WriteOperation,
+    directory_spelling_pairs,
     matches_managed,
+    transition_alternates,
 )
 from .state_files import ProjectState
 from .transaction_fs import Directory, Progress, describe, require_kind
@@ -59,8 +64,15 @@ def _operations(
     allowed_mode: int,
 ) -> tuple[Operation, ...]:
     managed = {entry.path: entry for entry in previous.files}
+    result = {entry.path for entry in plan.result_state.files}
+    pairs = spelling_pairs(managed, result)
+    old_by_new = {new: old for old, new in pairs.items()}
+    directory_pairs = directory_spelling_pairs(managed, result)
+    probe = replace(
+        root, alternates=transition_alternates(root.path, {**directory_pairs, **pairs})
+    )
     missing = set()
-    files = []
+    operations = []
     mutations = sorted(
         (
             op
@@ -69,14 +81,71 @@ def _operations(
         ),
         key=lambda op: op.path,
     )
+    deleted = {op.path for op in mutations if isinstance(op, DeleteOperation)}
+    written = {op.path for op in mutations if isinstance(op, WriteOperation)}
+    written_directories = {prefix for path in written for prefix in path_prefixes(path)}
+    old_directories = {
+        path_key(prefix): prefix for path in managed for prefix in path_prefixes(path)
+    }
+    old_deletes = {path_key(path): path for path in deleted}
+    existing_targets = set()
+    for old, new in sorted(directory_pairs.items()):
+        if new not in written_directories:
+            continue
+        try:
+            with probe.parent(old, name_check="transition") as (parent, name):
+                if parent is None or not parent.check_name(name, "transition"):
+                    continue
+                with parent.child(name) as directory:
+                    existing_targets.add(new)
+                    if Path(old).name != Path(new).name:
+                        _check_directory_shell(
+                            directory, old, old_directories, old_deletes
+                        )
+                        operations.append(
+                            Operation(
+                                0,
+                                "rename-dir",
+                                new,
+                                source=old,
+                                directory_inode=directory.inode(),
+                            )
+                        )
+        except (OSError, ScafValidationError, ScafTransactionError) as error:
+            raise ScafUpdateConflictError(
+                f"Cannot prepare update for {old!r}: {error}"
+            ) from None
+    renamed_directories = {op.source for op in operations}
     for op in mutations:
         try:
             path = managed_path(op.path)
             expected = managed.get(path)
-            with root.parent(
-                path, name_check="alias" if expected is None else "spelling"
-            ) as (parent, name):
-                snapshot = None if parent is None else parent.snapshot(name)
+            if expected is None and (old := old_by_new.get(path)) not in deleted:
+                expected = managed.get(old)
+            delete_inode = None
+            verify_inode = isinstance(op, DeleteOperation) and (
+                pairs.get(path) in written
+                or renamed_directories.intersection(path_prefixes(path))
+            )
+            with probe.parent(path, name_check="transition", check_leaf=False) as (
+                parent,
+                name,
+            ):
+                entry = (
+                    parent.entry(name) if verify_inode and parent is not None else None
+                )
+                snapshot = (
+                    None
+                    if parent is None
+                    else parent.snapshot(name, name_check="transition")
+                )
+                if entry is not None:
+                    after = parent.entry(name)
+                    if after is None or not os.path.samestat(entry, after):
+                        raise ScafValidationError(
+                            "File identity changed during preparation."
+                        )
+                    delete_inode = entry.st_dev, entry.st_ino
             if expected is not None:
                 if snapshot is None or not matches_managed(snapshot, expected):
                     raise ScafValidationError(
@@ -85,15 +154,16 @@ def _operations(
             elif snapshot is not None or isinstance(op, DeleteOperation):
                 raise ScafValidationError("Expected a new, absent path.")
             if parent is None:
-                parts = path.split("/")
-                for length in range(1, len(parts)):
-                    prefix = "/".join(parts[:length])
-                    with root.parent(prefix, name_check="alias") as (
+                for prefix in path_prefixes(path):
+                    if prefix in existing_targets:
+                        continue
+                    with probe.parent(prefix, name_check="transition") as (
                         ancestor,
                         basename,
                     ):
                         if (
                             ancestor is None
+                            or not ancestor.check_name(basename, "transition")
                             or require_kind(ancestor, basename, is_directory=True)
                             is None
                         ):
@@ -106,25 +176,47 @@ def _operations(
                 else:
                     mode = _replacement_mode(snapshot.mode, candidate.mode)
                 candidate = replace(candidate, mode=mode)
-            files.append(
-                (
-                    path,
+            operations.append(
+                Operation(
+                    0,
                     "write" if candidate is not None else "delete",
+                    path,
                     snapshot,
                     candidate,
+                    delete_inode=delete_inode,
                 )
             )
         except (OSError, ScafValidationError, ValueError) as error:
             raise ScafUpdateConflictError(
                 f"Cannot prepare update for {op.path!r}: {error}"
             ) from None
-    directories = sorted(missing, key=lambda path: (path.count("/"), path))
-    ops = [Operation(number, "mkdir", path) for number, path in enumerate(directories)]
-    ops.extend(
-        Operation(number, kind, path, backup, candidate)
-        for number, (path, kind, backup, candidate) in enumerate(files, len(ops))
+    operations.extend(Operation(0, "mkdir", path) for path in missing)
+    return tuple(
+        replace(op, number=number)
+        for number, op in enumerate(order_operations(tuple(operations)))
     )
-    return tuple(ops)
+
+
+def _check_directory_shell(
+    directory: Directory,
+    path: str,
+    directories: dict[str, str],
+    deletes: dict[str, str],
+) -> None:
+    """Only known directory entries and files scheduled to be deleted may move."""
+    for listed in directory.names():
+        key = path_key(f"{path}/{listed}")
+        expected = directories.get(key) or deletes.get(key)
+        if expected is None or not directory.check_name(Path(expected).name, "alias"):
+            raise ScafValidationError(
+                f"Unmanaged entry {listed!r} in renamed directory."
+            )
+        name = Path(expected).name
+        if key in directories:
+            with directory.child(name) as child:
+                _check_directory_shell(child, expected, directories, deletes)
+        else:
+            require_kind(directory, name)
 
 
 def prepare_transaction(
@@ -245,22 +337,37 @@ def _validate_location(
     transactions.verify_child(directory)
 
 
+def _transaction_root(root: Directory, journal: Journal) -> Directory:
+    previous = {entry.path for entry in journal.previous.state.files}
+    result = {entry.path for entry in journal.result.state.files}
+    pairs = {
+        **directory_spelling_pairs(previous, result),
+        **spelling_pairs(previous, result),
+    }
+    return (
+        replace(root, alternates=transition_alternates(root.path, pairs))
+        if pairs
+        else root
+    )
+
+
 def commit_transaction(transaction: PreparedTransaction) -> None:
     with (
         _open_prepared(transaction) as (project, transactions, directory, journal),
         closing(Progress(lease_directories=True)) as progress,
     ):
         terminal = f"{journal.identifier}.committed"
+        root = _transaction_root(project.root, journal)
         try:
             for op in journal.operations:
                 _validate_location(project, transactions, directory)
-                apply_operation(project.root, journal.identifier, op, progress)
+                apply_operation(root, journal.identifier, op, progress)
             _validate_location(project, transactions, directory)
             state_changes = journal.state_changes
             state_changes.apply(project.metadata, progress)
             state_changes.verify_applied(project.metadata, progress)
             for op in journal.operations:
-                verify_operation(project.root, op, progress)
+                verify_operation(root, op, progress)
             _validate_location(project, transactions, directory)
             transactions.rename(directory, terminal)
         except ScafTransactionError as error:
@@ -311,13 +418,14 @@ def _rollback(
     progress: Progress | None,
 ) -> None:
     _validate_location(project, transactions, directory)
+    root = _transaction_root(project.root, journal)
     # Refuse a managed file conflict before changing any path. Each operation
     # still rechecks its target immediately before restoring it.
     for op in journal.operations:
-        check_restore_operation(project.root, op, progress)
+        check_restore_operation(root, op, progress, journal.identifier)
     for op in reversed(journal.operations):
         _validate_location(project, transactions, directory)
-        restore_operation(project.root, journal.identifier, op, progress)
+        restore_operation(root, journal.identifier, op, progress)
     _validate_location(project, transactions, directory)
     journal.state_changes.restore(project.metadata, progress)
     _validate_location(project, transactions, directory)

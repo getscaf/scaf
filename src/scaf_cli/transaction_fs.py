@@ -4,7 +4,7 @@ import errno
 import os
 import stat
 import unicodedata
-from collections.abc import Collection, Iterator
+from collections.abc import Collection, Iterator, Mapping
 from contextlib import ExitStack, contextmanager, nullcontext
 from dataclasses import dataclass, field
 from functools import partial
@@ -71,7 +71,7 @@ class PathSiblingError(ScafValidationError):
 # Unique names reject all aliases; spelling checks accept an exact match
 # alongside a separate sibling. A filesystem-normalized spelling of the same
 # entry also counts as exact; case-only differences never do.
-NameCheck = Literal["alias", "spelling", "exact"]
+NameCheck = Literal["alias", "spelling", "exact", "transition"]
 
 
 @dataclass
@@ -295,6 +295,8 @@ class Directory:
     ancestor: "Directory | None" = None
     # Inspection reports the original errors instead of transaction diagnostics.
     inspection: PathInspection | None = None
+    # Read-only probes may see the other side of a planned spelling transition.
+    alternates: Mapping[Path, str] | None = None
 
     def entry(self, name: str) -> os.stat_result | None:
         try:
@@ -363,7 +365,9 @@ class Directory:
                     f"Directory {name!r} appeared during inspection."
                 )
             require_same_directory(expected, os.fstat(fd), name)
-            directory = Directory(fd, self.path / name, self, self.inspection)
+            directory = Directory(
+                fd, self.path / name, self, self.inspection, self.alternates
+            )
             if not inspecting:  # Inspections re-verify the whole path after reading.
                 self.verify_child(directory)
             yield directory
@@ -379,8 +383,15 @@ class Directory:
         with ExitStack() as opened:
             parent = self
             for part in parts:
-                if name_check is not None:
-                    parent.check_name(part, name_check)
+                if (
+                    name_check is not None
+                    and not parent.check_name(part, name_check)
+                    and name_check == "transition"
+                ):
+                    yield None, name
+                    if self.inspection is not None:
+                        parent._verify_inspected_path(part, None, name_check)
+                    return
                 child = opened.enter_context(parent.child(part, missing_ok=True))
                 if child is None:
                     yield None, name
@@ -400,6 +411,18 @@ class Directory:
             if self.inspection is not None
             else os.listdir(self.fd)
         )
+        if name_check == "transition":
+            other = (self.alternates or {}).get(self.path / name)
+            try:
+                return _check_entry_name(self.fd, name, "alias", entries)
+            except PathSpellingError:
+                # Never follow the alias, and never accept simultaneous entries
+                # or a third spelling. The intended counterpart must be exact.
+                if other is None or not _check_entry_name(
+                    self.fd, other, "alias", entries
+                ):
+                    raise
+                return False
         return _check_entry_name(
             self.fd, name, name_check, entries, alternate=alternate
         )
@@ -421,7 +444,11 @@ class Directory:
             ancestor.verify_child(child)
         if entry is not None:
             _check_file_unchanged(entry, os.lstat(name, dir_fd=self.fd))
-        elif self.entry(name) is not None:
+        elif (
+            self.check_name(name, "transition")
+            if name_check == "transition"
+            else self.entry(name) is not None
+        ):
             raise ScafValidationError("Missing path appeared during inspection.")
 
     def snapshot(
@@ -566,12 +593,22 @@ class Directory:
         *,
         progress: Progress | None = None,
         name_check: NameCheck = "spelling",
+        inode: tuple[int, int] | None = None,
     ) -> None:
         with describe("delete file", self.path / name):
             if progress is not None:
                 progress.record_parent(self, name)
-            self.expect_file(name, before, name_check=name_check)
+            self.verify_binding()
+            entry = self.entry(name) if self.check_name(name, name_check) else None
+            if (
+                entry is None
+                or (inode is not None and (entry.st_dev, entry.st_ino) != inode)
+                or read_file_at(self.fd, name, entry) != before
+            ):
+                raise ScafValidationError(f"Target {str(self.path / name)!r} changed.")
             self.check_path_names(name, name_check)
+            self.verify_binding()
+            _check_file_unchanged(entry, os.lstat(name, dir_fd=self.fd))
             self.unlink(name, progress=progress)
 
     def unlink(self, name: str, *, progress: Progress | None = None) -> None:

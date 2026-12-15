@@ -19,7 +19,9 @@ from .paths import (
     case_alias_groups,
     normalize_relative_path,
     path_key,
+    path_prefixes,
     reserved_project_namespace,
+    spelling_pairs,
 )
 from .state_files import ManagedFileState, ProjectState
 from .transaction_fs import (
@@ -89,6 +91,7 @@ def read_snapshot(
     inspection: PathInspection,
     name_check: NameCheck = "alias",
     root_fd: int | None = None,
+    alternates: Mapping[Path, str] | None = None,
 ) -> FileSnapshot | None:
     """Read a regular managed path, or return None for an absent one.
 
@@ -109,6 +112,8 @@ def read_snapshot(
         else nullcontext(Directory(root_fd, root, inspection=inspection))
     )
     with root_context as directory:
+        if alternates is not None:
+            directory = replace(directory, alternates=alternates)
         with directory.parent(path, name_check=name_check, check_leaf=False) as (
             parent,
             name,
@@ -136,14 +141,6 @@ def _mark_transitions(
     incoming: Mapping[str, ManagedFileState],
     conflicts: dict[str, str],
 ) -> None:
-    previous_folded = {path_key(path): path for path in previous}
-    for new in incoming:
-        old = previous_folded.get(path_key(new))
-        if old is not None and old != new:
-            reason = f"case-only rename from {old!r} to {new!r} is not supported; rename manually"
-            conflicts.setdefault(old, reason)
-            conflicts.setdefault(new, reason)
-
     for files, descendants in ((previous, incoming), (incoming, previous)):
         folded = {path_key(path): path for path in files}
         for path in sorted(descendants):
@@ -157,6 +154,46 @@ def _mark_transitions(
                     conflicts.setdefault(
                         path, f"Managed file/directory transition with {parent!r}."
                     )
+
+
+def directory_spelling_pairs(
+    previous: Iterable[str], result: Iterable[str]
+) -> dict[str, str]:
+    return spelling_pairs(
+        {prefix for path in previous for prefix in path_prefixes(path)},
+        {prefix for path in result for prefix in path_prefixes(path)},
+    )
+
+
+def transition_alternates(root: Path, pairs: Mapping[str, str]) -> dict[Path, str]:
+    return {
+        root / path: Path(other).name
+        for old, new in pairs.items()
+        for path, other in ((old, new), (new, old))
+    }
+
+
+def _plan_spelling_change(
+    old: str,
+    new: str,
+    previous: ManagedFileState,
+    before: FileSnapshot | None,
+    at_new: FileSnapshot | None,
+    candidate: FileSnapshot,
+    result: ManagedFileState,
+) -> tuple[ReconciliationOperation, ...]:
+    if before is not None and at_new is not None:
+        raise ScafValidationError(f"Both {old!r} and {new!r} exist.")
+    if at_new is not None:
+        if _same_managed_file(at_new, candidate):
+            return (StateOnlyOperation(new, result),)
+        if matches_managed(at_new, previous):
+            return (WriteOperation(new, candidate),)
+    elif before is None:
+        raise ScafValidationError(f"{old!r} was deleted locally, renamed in template.")
+    elif matches_managed(before, previous):
+        return DeleteOperation(old), WriteOperation(new, candidate)
+    raise ScafValidationError(f"{old!r} was changed locally and renamed in template.")
 
 
 def _plan_path(
@@ -234,21 +271,66 @@ def plan_reconciliation(
     _mark_candidate_case_collisions(result_files, conflicts)
     _mark_transitions(previous, result_files, conflicts)
 
+    pairs = spelling_pairs(previous, result_files)
+    old_by_new = {new: old for old, new in pairs.items()}
+    alternates = transition_alternates(
+        current_root, {**directory_spelling_pairs(previous, result_files), **pairs}
+    )
     operations = []
     inspection = PathInspection()
     for path in sorted(previous.keys() | result_files.keys()):
-        if path in conflicts:
+        if path in conflicts or path in pairs:
             continue
         record = candidate_files.get(path)
         incoming = (
             FileSnapshot(record.content, stat.S_IMODE(record.mode)) if record else None
         )
         try:
+            if (old := old_by_new.get(path)) is not None:
+                if old in conflicts:
+                    continue
+                assert incoming is not None
+                before, at_new = (
+                    read_snapshot(
+                        current_root,
+                        name,
+                        inspection=inspection,
+                        name_check="transition",
+                        alternates=alternates,
+                    )
+                    for name in (old, path)
+                )
+                operations.extend(
+                    _plan_spelling_change(
+                        old,
+                        path,
+                        previous[old],
+                        before,
+                        at_new,
+                        incoming,
+                        result_files[path],
+                    )
+                )
+                continue
             spelling_changed = False
             sibling = None
             try:
                 try:
-                    current = read_snapshot(current_root, path, inspection=inspection)
+                    transitioning_parent = any(
+                        current_root / prefix in alternates
+                        for prefix in path_prefixes(path)
+                    )
+                    current = read_snapshot(
+                        current_root,
+                        path,
+                        inspection=inspection,
+                        name_check=(
+                            "transition"
+                            if transitioning_parent and path not in previous
+                            else "alias"
+                        ),
+                        alternates=alternates,
+                    )
                 except PathSiblingError as error:
                     if path not in previous:
                         raise

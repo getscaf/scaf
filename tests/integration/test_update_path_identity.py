@@ -3,12 +3,14 @@ import os
 import unicodedata
 
 import pytest
-from support.git_repositories import commit_files
+from support.git_repositories import commit_files, git
 from support.transaction_projects import snapshot
 from support.update_projects import create_project, make_parent
 
-from scaf_cli import transactions
+from scaf_cli import transaction_operations, transactions
 from scaf_cli.cli import main
+from scaf_cli.errors import ScafTransactionError
+from scaf_cli.paths import path_key
 
 pytestmark = [
     pytest.mark.filterwarnings(
@@ -18,72 +20,300 @@ pytestmark = [
 ]
 
 
-def _model_case_insensitive_name(monkeypatch, project, name):
-    """Resolve descriptor-relative lookups while listdir reports the real name."""
+def _model_project_aliases(monkeypatch, project, model):
+    """Resolve existing names by casefold, optionally listing the NFD spelling."""
+    if model == "sensitive":
+        return
+    listdir = os.listdir
     identity = project.stat()
-    read_stat, open_file, unlink, replace = os.lstat, os.open, os.unlink, os.replace
-
-    def resolve(component, fd):
-        if (
-            component == name
-            and fd is not None
-            and os.path.samestat(os.fstat(fd), identity)
-            and name.upper() in os.listdir(project)
-        ):
-            return name.upper()
-        return component
-
-    def lstat(name, *, dir_fd=None):
-        return read_stat(resolve(name, dir_fd), dir_fd=dir_fd)
-
-    def open_at(name, *args, dir_fd=None):
-        return open_file(resolve(name, dir_fd), *args, dir_fd=dir_fd)
-
-    def unlink_at(name, *, dir_fd=None):
-        return unlink(resolve(name, dir_fd), dir_fd=dir_fd)
-
-    def replace_at(src, dst, *, src_dir_fd=None, dst_dir_fd=None):
-        return replace(
-            src, resolve(dst, dst_dir_fd), src_dir_fd=src_dir_fd, dst_dir_fd=dst_dir_fd
-        )
-
-    monkeypatch.setattr(os, "lstat", lstat)
-    monkeypatch.setattr(os, "open", open_at)
-    monkeypatch.setattr(os, "unlink", unlink_at)
-    monkeypatch.setattr(os, "replace", replace_at)
-
-
-def _model_normalizing_names(monkeypatch, project):
-    """List project names in NFD, with both spellings resolving to the NFC entry."""
-    listdir, lstat = os.listdir, os.lstat
 
     def in_project(fd):
         if not isinstance(fd, int):
             return False
         entry = os.fstat(fd)
-        return any(
-            os.path.samestat(entry, path.stat())
-            for path in (project, project / "données")
-            if path.is_dir()
+        if os.path.samestat(entry, identity):
+            return True
+        for base, dirs, _ in os.walk(project):
+            if base == str(project) and ".scaf" in dirs:
+                dirs.remove(".scaf")
+            for name in dirs:
+                if os.path.samestat(entry, os.stat(os.path.join(base, name))):
+                    return True
+        return False
+
+    def resolve(name, fd):
+        if fd is None or not in_project(fd):
+            return name
+        names = listdir(fd)
+        if name in names:
+            return name
+        return next(
+            (entry for entry in names if path_key(entry) == path_key(name)), name
         )
 
-    def list_names(fd):
+    def listed(fd):
         names = listdir(fd)
-        if in_project(fd):
+        if model == "normalizing" and in_project(fd):
             return [unicodedata.normalize("NFD", name) for name in names]
         return names
 
-    def stat_name(name, *, dir_fd=None):
-        if (
-            isinstance(name, str)
-            and not unicodedata.is_normalized("NFC", name)
-            and in_project(dir_fd)
-        ):
-            name = unicodedata.normalize("NFC", name)
-        return lstat(name, dir_fd=dir_fd)
+    def adapt(call):
+        def at(name, *args, dir_fd=None):
+            return call(resolve(name, dir_fd), *args, dir_fd=dir_fd)
 
-    monkeypatch.setattr(os, "listdir", list_names)
-    monkeypatch.setattr(os, "lstat", stat_name)
+        return at
+
+    def adapt_move(call):
+        def at(src, dst, *, src_dir_fd=None, dst_dir_fd=None):
+            return call(
+                resolve(src, src_dir_fd),
+                resolve(dst, dst_dir_fd),
+                src_dir_fd=src_dir_fd,
+                dst_dir_fd=dst_dir_fd,
+            )
+
+        return at
+
+    monkeypatch.setattr(os, "listdir", listed)
+    for name in ("lstat", "open", "unlink", "mkdir", "rmdir"):
+        monkeypatch.setattr(os, name, adapt(getattr(os, name)))
+    for name in ("rename", "replace"):
+        monkeypatch.setattr(os, name, adapt_move(getattr(os, name)))
+
+
+class _InterruptedUpdate(BaseException):
+    pass
+
+
+def _rename_template(parent, old, new):
+    # Stage the spelling change even when Git detected a casefolding worktree.
+    scratch = "template/relocating"
+    git(parent, "mv", f"template/{old}", scratch)
+    git(parent, "mv", scratch, f"template/{new}")
+
+
+@pytest.mark.parametrize("model", ["sensitive", "insensitive", "normalizing"])
+@pytest.mark.parametrize("directory", [False, True], ids=["file", "directory"])
+@pytest.mark.parametrize(
+    "action",
+    [
+        "untouched",
+        "at-new-prior",
+        "at-new-candidate",
+        "at-new-modified",
+        "modified",
+        "mode-edit",
+        "deleted",
+        "rollback-delete",
+        "rollback-write",
+        "crash-delete",
+        "crash-write",
+    ],
+)
+def test_template_case_rename(tmp_path, monkeypatch, capsys, model, directory, action):
+    old_top, new_top = ("Données", "données") if directory else ("café.txt", "CAFÉ.txt")
+    child = "/naïve.txt" if directory else ""
+    old, new = old_top + child, new_top + child
+    parent = make_parent(tmp_path / "parent", files={old: "previous"})
+    project = create_project(parent, monkeypatch)
+    original_file = project / old
+    original_file.chmod(0o640)
+    original_stat = original_file.stat()
+    candidate = "previous" if action == "untouched" else "candidate"
+    _rename_template(parent, old_top, new_top)
+    commit_files(parent, {f"template/{new}": candidate}, "Rename managed path")
+
+    if action.startswith("at-new"):
+        (project / old_top).rename(project / "relocating")
+        (project / "relocating").rename(project / new_top)
+        if action == "at-new-candidate":
+            (project / new).write_text("candidate")
+            original_stat = (project / new).stat()
+        elif action == "at-new-modified":
+            (project / new).write_text("local edit")
+    elif action == "modified":
+        original_file.write_text("local edit")
+    elif action == "mode-edit":
+        original_file.chmod(0o740)
+    elif action == "deleted":
+        original_file.unlink()
+    before = snapshot(project)
+    _model_project_aliases(monkeypatch, project, model)
+
+    def spellings():
+        return {unicodedata.normalize("NFC", name) for name in os.listdir(project)}
+
+    def assert_clean():
+        capsys.readouterr()
+        assert main(["status"]) == 0
+        assert (
+            "Local changes (potential update conflicts):\n  (none)\n"
+            in capsys.readouterr().out
+        )
+        assert not list((project / ".scaf/transactions").glob("*"))
+
+    if action in {"at-new-modified", "modified", "mode-edit", "deleted"}:
+        assert main(["update"]) == 2
+        assert "locally" in capsys.readouterr().err
+        assert snapshot(project) == before
+        expected = {new_top} if action == "at-new-modified" else {old_top}
+        if action == "deleted" and not directory:
+            expected = set()
+        assert spellings() & {old_top, new_top} == expected
+        assert not (project / ".scaf/transactions").exists()
+        return
+
+    if action.startswith("at-new"):
+        apply = transactions.apply_operation
+
+        def apply_without_deleting(root, identifier, op, progress):
+            assert op.kind != "delete"
+            apply(root, identifier, op, progress)
+
+        monkeypatch.setattr(transactions, "apply_operation", apply_without_deleting)
+
+    if action.startswith(("rollback-", "crash-")):
+        fault_kind = action.split("-")[1]
+        apply = transactions.apply_operation
+
+        def apply_then_interrupt(root, identifier, op, progress):
+            apply(root, identifier, op, progress)
+            if (op.kind, op.path) == (
+                fault_kind,
+                old if fault_kind == "delete" else new,
+            ):
+                if action.startswith("crash-"):
+                    raise _InterruptedUpdate()
+                raise ScafTransactionError("Injected case rename failure")
+
+        with monkeypatch.context() as fault:
+            fault.setattr(transactions, "apply_operation", apply_then_interrupt)
+            if action.startswith("crash-"):
+                with pytest.raises(_InterruptedUpdate):
+                    main(["update"])
+                assert list((project / ".scaf/transactions").glob("*.prepared"))
+            else:
+                assert main(["update"]) == 2
+                assert "Injected case rename failure" in capsys.readouterr().err
+        assert_clean()  # Status triggers cold recovery for the crash cases.
+        assert spellings() & {old_top, new_top} == {old_top}
+        assert snapshot(project) == before
+
+    assert main(["update"]) == 0
+    assert spellings() & {old_top, new_top} == {new_top}
+    assert (project / new).read_text() == candidate
+    state = json.loads((project / ".scaf/state.json").read_text())
+    assert {row["path"] for row in state["files"]} == {new}
+    if action == "at-new-candidate":
+        assert os.path.samestat((project / new).stat(), original_stat)
+        assert (project / new).stat().st_mtime_ns == original_stat.st_mtime_ns
+    if action.startswith("at-new"):
+        assert (project / new).stat().st_mode == original_stat.st_mode
+    assert_clean()
+
+
+def test_template_case_rename_does_not_adopt_unmanaged_sibling(
+    tmp_path, monkeypatch, capsys
+):
+    parent = make_parent(tmp_path / "parent", files={"old.txt": "previous"})
+    project = create_project(parent, monkeypatch)
+    try:
+        with (project / "OLD.txt").open("x") as other:
+            other.write("candidate")
+    except FileExistsError:
+        pytest.skip("requires a filesystem that stores both spellings separately")
+    before = snapshot(project)
+    _rename_template(parent, "old.txt", "OLD.txt")
+    commit_files(parent, {"template/OLD.txt": "candidate"}, "Rename managed path")
+
+    assert main(["update"]) == 2
+    assert "OLD.txt" in capsys.readouterr().err
+    assert snapshot(project) == before
+    assert not (project / ".scaf/transactions").exists()
+
+
+@pytest.mark.parametrize("model", ["sensitive", "insensitive", "normalizing"])
+def test_cold_recovery_between_directory_rename_steps(tmp_path, monkeypatch, model):
+    old, new = "Données/ÉTUDE", "données/étude"
+    parent = make_parent(
+        tmp_path / "parent", files={f"{old}/a": "old", "Données/z": "removed"}
+    )
+    project = create_project(parent, monkeypatch)
+    original = (project / old).stat()
+    before = snapshot(project)
+    _rename_template(parent, "Données", "données")
+    _rename_template(parent, "données/ÉTUDE", "données/étude")
+    (parent / "template/données/z").unlink()
+    commit_files(
+        parent,
+        {f"template/{new}/a": "new", "template/données/added/file": "added"},
+        "Rename two directory levels",
+    )
+    _model_project_aliases(monkeypatch, project, model)
+    rename = transaction_operations.rename_directory_noreplace
+
+    def rename_then_crash(source, destination, **kwargs):
+        rename(source, destination, **kwargs)
+        if source.name == "ÉTUDE" and destination.name.endswith(".scaf-tmp"):
+            raise _InterruptedUpdate()
+
+    with monkeypatch.context() as fault:
+        fault.setattr(
+            transaction_operations, "rename_directory_noreplace", rename_then_crash
+        )
+        with pytest.raises(_InterruptedUpdate):
+            main(["update"])
+    assert list((project / ".scaf/transactions").glob("*.prepared"))
+    assert main(["status"]) == 0
+    assert snapshot(project) == before
+    assert os.path.samestat((project / old).stat(), original)
+    assert not list(project.rglob("*.scaf-tmp"))
+    assert not list((project / ".scaf/transactions").glob("*"))
+
+    assert main(["update"]) == 0
+    assert (project / new / "a").read_text() == "new"
+    assert (project / "données/added/file").read_text() == "added"
+    assert not (project / "données/z").exists()
+    assert os.path.samestat((project / new).stat(), original)
+
+
+def test_case_rename_refuses_replaced_old_inode(tmp_path, monkeypatch, capsys):
+    parent = make_parent(tmp_path / "parent", files={"old.txt": "previous"})
+    project = create_project(parent, monkeypatch)
+    target = project / "old.txt"
+    copy = project / "other"
+    copy.write_bytes(target.read_bytes())
+    copy.chmod(target.stat().st_mode)
+    copy_stat = copy.stat()
+    _rename_template(parent, "old.txt", "OLD.txt")
+    commit_files(parent, {"template/OLD.txt": "candidate"}, "Rename managed file")
+    apply = transactions.apply_operation
+
+    def replace_then_apply(root, identifier, op, progress):
+        if op.path == "old.txt":
+            copy.replace(target)
+        apply(root, identifier, op, progress)
+
+    monkeypatch.setattr(transactions, "apply_operation", replace_then_apply)
+    assert main(["update"]) == 2
+    assert "changed" in capsys.readouterr().err
+    assert os.path.samestat(target.stat(), copy_stat)
+    assert "OLD.txt" not in os.listdir(project)
+    assert not list((project / ".scaf/transactions").glob("*"))
+
+
+def test_case_rename_does_not_move_unmanaged_contents(tmp_path, monkeypatch, capsys):
+    parent = make_parent(tmp_path / "parent", files={"Docs/a": "previous"})
+    project = create_project(parent, monkeypatch)
+    (project / "Docs/local").write_text("local")
+    before = snapshot(project)
+    _rename_template(parent, "Docs", "docs")
+    commit_files(parent, {"template/docs/a": "candidate"}, "Rename managed directory")
+
+    assert main(["update"]) == 2
+    assert "Unmanaged entry 'local'" in capsys.readouterr().err
+    assert snapshot(project) == before
+    assert not (project / ".scaf/transactions").exists()
 
 
 @pytest.mark.parametrize(
@@ -98,7 +328,7 @@ def test_normalized_project_names_are_not_aliases(
         files[filename] = "original"
     parent = make_parent(tmp_path / "parent", files=files)
     project = create_project(parent, monkeypatch)
-    _model_normalizing_names(monkeypatch, project)
+    _model_project_aliases(monkeypatch, project, "normalizing")
 
     capsys.readouterr()
     if action == "status":
@@ -131,8 +361,9 @@ def test_case_only_local_rename_is_not_treated_as_unchanged(
 ):
     parent = make_parent(tmp_path / "parent", files={"notes.txt": "user notes"})
     project = create_project(parent, monkeypatch)
-    (project / "notes.txt").rename(project / "NOTES.txt")
-    _model_case_insensitive_name(monkeypatch, project, "notes.txt")
+    (project / "notes.txt").rename(project / "relocating")
+    (project / "relocating").rename(project / "NOTES.txt")
+    _model_project_aliases(monkeypatch, project, "insensitive")
     capsys.readouterr()
     if action == "status":
         assert main(["status"]) == 0
@@ -250,13 +481,14 @@ def test_transaction_rejects_case_only_rename_after_prepare(
     else:
         changes = {f"template/{path}": "from template"}
     commit_files(parent, changes, "Change notes")
-    _model_case_insensitive_name(monkeypatch, project, name)
+    _model_project_aliases(monkeypatch, project, "insensitive")
     apply = transactions.apply_operation
 
     def rename_then_apply(root, identifier, op, progress):
         if op.path == path:
             assert op.kind == mutation
-            (project / name).rename(project / name.upper())
+            (project / name).rename(project / "relocating")
+            (project / "relocating").rename(project / name.upper())
         return apply(root, identifier, op, progress)
 
     monkeypatch.setattr(transactions, "apply_operation", rename_then_apply)

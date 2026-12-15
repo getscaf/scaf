@@ -320,9 +320,9 @@ def test_case_only_rename_conflicts_without_a_current_file(tmp_path):
     with pytest.raises(ScafUpdateConflictError) as error:
         plan_reconciliation(previous, tmp_path, *candidate)
 
-    lines = str(error.value).splitlines()[1:]
-    assert [line.split(":", 1)[0] for line in lines] == ["'README'", "'Readme'"]
-    assert all("case-only rename from 'Readme' to 'README'" in line for line in lines)
+    assert str(error.value).splitlines()[1:] == [
+        "'README': 'Readme' was deleted locally, renamed in template."
+    ]
 
 
 @pytest.mark.parametrize(

@@ -11,6 +11,30 @@ def path_key(name: str) -> str:
     return unicodedata.normalize("NFC", name).casefold()
 
 
+def path_prefixes(path: str) -> Iterator[str]:
+    parts = path.split("/")
+    return ("/".join(parts[:end]) for end in range(1, len(parts)))
+
+
+def spelling_pairs(previous: Iterable[str], result: Iterable[str]) -> dict[str, str]:
+    """The old-to-new paths that change spelling but keep their canonical key."""
+
+    def unique(paths: Iterable[str]) -> dict[str, str]:
+        groups: dict[str, set[str]] = {}
+        for path in paths:
+            groups.setdefault(path_key(path), set()).add(path)
+        return {
+            key: next(iter(names)) for key, names in groups.items() if len(names) == 1
+        }
+
+    old = unique(previous)
+    return {
+        source: path
+        for key, path in unique(result).items()
+        if (source := old.get(key)) is not None and source != path
+    }
+
+
 def normalize_relative_path(raw: str, field: str) -> str:
     if (
         not isinstance(raw, str)
