@@ -767,6 +767,8 @@ A template case change with the same path key (§4.1), such as `readme.md` to `R
 
 For a directory case change, Scaf first checks that the old directory contains only managed files to be deleted and their known directory entries. After the deletes, Scaf verifies and moves the file-empty directory tree through a unique same-parent scratch name using exclusive, descriptor-relative renames, keeping its directory identities and modes. This also works when a direct case-only rename would be a filesystem no-op. Scaf checks each original file's exact spelling and inode before deletion and checks that no alias exists before a new file is written. All moves and writes are in one journal; rollback reverses the directory moves before restoring the old files. The journal allows a colliding pair of file paths only for a state-backed delete of the old spelling followed by creation of the new spelling, with directory case changes justified by their recorded directory moves. No other alias pair is permitted.
 
+A recorded directory move may have new file writes beneath its destination, but no replacement with a backup. Scaf rejects a journal with such a replacement before recovery mutates the project: restoring the backup would prevent reversing the move of the file-empty directory.
+
 ### 11.4 Parent Tasks During Update
 
 Parent `_tasks` do not run during `scaf update` in v1. Task side effects are not tracked as Scaf-managed output and may cause future update conflicts.

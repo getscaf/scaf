@@ -105,6 +105,12 @@ class Journal:
         old_by_new = {new: old for old, new in pairs.items()}
         deletes = {op.path for op in self.operations if op.kind == "delete"}
         writes = {op.path: op for op in self.operations if op.kind == "write"}
+        backed_write_ancestors = {
+            path_key(prefix)
+            for path, op in writes.items()
+            if op.backup is not None
+            for prefix in path_prefixes(path)
+        }
         renames = {
             op.source: op.path for op in self.operations if op.kind == "rename-dir"
         }
@@ -149,6 +155,8 @@ class Journal:
                         source.rsplit("/", 1)[-1], op.path.rsplit("/", 1)[-1]
                     )
                     or not any(path.startswith(op.path + "/") for path in writes)
+                    # Rollback must empty the destination before reversing the move.
+                    or path_key(op.path) in backed_write_ancestors
                     or op.directory_inode is None
                 ):
                     raise ScafValidationError("Invalid directory spelling transition.")

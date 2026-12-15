@@ -14,18 +14,23 @@ from support.transaction_projects import (
     fixture_project,
     load_prepared_journal,
     load_project_state,
+    managed,
     put,
     snapshot,
+    state,
 )
 
 from scaf_cli import transaction_fs
 from scaf_cli.cli import main
 from scaf_cli.errors import ScafTransactionError
 from scaf_cli.git_client import GitClient
+from scaf_cli.journal import Journal, Operation, write_journal
 from scaf_cli.paths import path_key
 from scaf_cli.project_lock import project_lock, require_project_lock
 from scaf_cli.recovery import recover_transactions
-from scaf_cli.state_files import serialize_project_state
+from scaf_cli.state_files import serialize_project_state, write_project_state
+from scaf_cli.transaction_fs import FileSnapshot
+from scaf_cli.transaction_state import candidate_state, capture_live_state
 from scaf_cli.transactions import prepare_transaction
 
 pytestmark = pytest.mark.filterwarnings(
@@ -380,6 +385,102 @@ def test_invalid_journal_blocks_recovery_without_touching_project(tmp_path, dama
         with pytest.raises(ScafTransactionError, match="Recover existing"):
             prepare_transaction(tmp_path, plan, previous)
     assert snapshot(tmp_path) == original
+
+
+@pytest.mark.parametrize("location", ["outside", "direct", "nested"])
+def test_persisted_directory_move_requires_new_descendant_writes(
+    tmp_path, monkeypatch, capsys, location
+):
+    old, new = "Docs", "docs"
+    backed = {
+        "outside": "docs2/managed",
+        "direct": "docs/managed",
+        "nested": "docs/sub/managed",
+    }[location]
+    prior = backed if location == "outside" else old + backed[len(new) :]
+    was = FileSnapshot(b"previous", 0o644)
+    now = FileSnapshot(b"candidate", 0o644)
+    put(tmp_path, prior, was.content, was.mode)
+    original = put(tmp_path, f"{old}/guide", was.content, was.mode)
+    old_file = original.stat()
+    old_dir = (tmp_path / old).stat()
+    previous = state(
+        "old",
+        managed(prior, was.content, was.mode),
+        managed(f"{old}/guide", was.content, was.mode),
+    )
+    result = state(
+        "new",
+        managed(backed, now.content, now.mode),
+        managed(f"{new}/guide", now.content, now.mode),
+    )
+    write_project_state(tmp_path, previous)
+    before = snapshot(tmp_path)
+
+    # Simulate a crash after the delete, directory move and writes. A backed
+    # descendant would reappear during rollback, blocking the reverse move.
+    original.unlink()
+    scratch = tmp_path / "relocating"
+    (tmp_path / old).rename(scratch)
+    scratch.rename(tmp_path / new)
+    put(tmp_path, f"{new}/guide", now.content, now.mode)
+    put(tmp_path, backed, now.content, now.mode)
+
+    identifier = "abcde"
+    journal_name = f"{identifier}.prepared"
+    operations = (
+        Operation(
+            0,
+            "delete",
+            f"{old}/guide",
+            was,
+            delete_inode=(old_file.st_dev, old_file.st_ino),
+        ),
+        Operation(
+            1,
+            "rename-dir",
+            new,
+            source=old,
+            directory_inode=(old_dir.st_dev, old_dir.st_ino),
+        ),
+        Operation(2, "write", f"{new}/guide", candidate=now),
+        Operation(3, "write", backed, was, now),
+    )
+    with project_lock(tmp_path):
+        metadata = require_project_lock(tmp_path).metadata
+        previous_snapshot = capture_live_state(metadata, load_project_state(tmp_path))
+        journal = Journal(
+            identifier,
+            operations,
+            previous_snapshot,
+            candidate_state(result, previous_snapshot, 0o755),
+        )
+        metadata.mkdir("transactions", 0o700)
+        with metadata.child("transactions") as transactions:
+            transactions.mkdir(journal_name, 0o700)
+            with transactions.child(journal_name) as directory:
+                write_journal(directory, journal)
+        location_on_disk = tmp_path / ".scaf/transactions" / journal_name
+        if location == "outside":
+            assert (
+                load_prepared_journal(location_on_disk, tmp_path).operations
+                == operations
+            )
+        else:
+            with pytest.raises(ScafTransactionError, match="Invalid prepared journal"):
+                load_prepared_journal(location_on_disk, tmp_path)
+
+    interrupted = snapshot(tmp_path)
+    monkeypatch.chdir(tmp_path)
+    if location == "outside":
+        assert main(["status"]) == 0
+        assert not location_on_disk.exists()
+        assert snapshot(tmp_path) == before
+    else:
+        assert main(["status"]) == 2
+        assert "Invalid prepared journal" in capsys.readouterr().err
+        assert location_on_disk.is_dir()
+        assert snapshot(tmp_path) == interrupted
 
 
 @pytest.fixture
