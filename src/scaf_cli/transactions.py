@@ -21,7 +21,7 @@ from .journal import (
     write_journal,
 )
 from .managed_paths import normalized_file_mode
-from .paths import path_key, path_prefixes
+from .paths import NameTransition, path_key, path_prefixes
 from .project_lock import LockedProject, require_project_lock
 from .reconciliation import (
     DeleteOperation,
@@ -99,7 +99,15 @@ def _operations(
                     continue
                 with parent.child(name) as directory:
                     existing_targets.add(new)
-                    if old in transitions.directories.case_renames:
+                    new_name = Path(new).name
+                    if old in transitions.directories.case_renames or (
+                        new_name != name
+                        and not parent.check_name(
+                            new_name,
+                            "transition",
+                            transition=NameTransition("normalization", name),
+                        )
+                    ):
                         _check_directory_shell(
                             directory, old, old_directories, old_deletes
                         )

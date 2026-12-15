@@ -21,6 +21,7 @@ from .paths import (
     case_alias_groups,
     normalize_relative_path,
     path_key,
+    path_prefixes,
     reserved_project_namespace,
 )
 from .state_files import ManagedFileState, ProjectState
@@ -138,7 +139,7 @@ def _mark_candidate_case_collisions(
             alias = second if name == first else first
             for path in affected:
                 conflicts.setdefault(
-                    path, f"Candidate case collision: {name!r} and {alias!r}."
+                    path, f"Candidate case collision: {name!a} and {alias!a}."
                 )
 
 
@@ -162,6 +163,36 @@ def _mark_transitions(
                     )
 
 
+def _saved_normalized_parent_will_move(
+    root: Path, path: str, transitions: SpellingTransitions, inspection: PathInspection
+) -> bool:
+    aliases = transitions.directories.normalized_aliases
+    parents = [prefix for prefix in path_prefixes(path) if prefix in aliases]
+    if not parents:
+        return False
+    with open_project_root(root, inspection=inspection) as directory:
+        probe = replace(directory, transitions=transitions.names)
+        for old in parents:
+            new_name = Path(aliases[old]).name
+            with probe.parent(old, name_check="transition", check_leaf=False) as (
+                parent,
+                name,
+            ):
+                if (
+                    parent is not None
+                    and name != new_name
+                    and parent.check_name(name, "transition")
+                    and not parent.check_name(
+                        new_name,
+                        "transition",
+                        transition=NameTransition("normalization", name),
+                    )
+                ):
+                    parent.verify_binding()
+                    return True
+    return False
+
+
 def _plan_spelling_change(
     old: str,
     new: str,
@@ -172,7 +203,7 @@ def _plan_spelling_change(
     result: ManagedFileState,
 ) -> tuple[ReconciliationOperation, ...]:
     if before is not None and at_new is not None:
-        raise ScafValidationError(f"Both {old!r} and {new!r} exist.")
+        raise ScafValidationError(f"Both {old!a} and {new!a} exist.")
     if at_new is not None:
         if _same_managed_file(at_new, candidate):
             return (StateOnlyOperation(new, result),)
@@ -327,6 +358,35 @@ def plan_reconciliation(
                 # deletion or as a byte-for-byte match. Do not read the alias.
                 current = None
                 spelling_changed = True
+            if (
+                current is None
+                and not spelling_changed
+                and prior_path in transitions.files.normalized_aliases
+            ):
+                before = read_snapshot(
+                    current_root,
+                    prior_path,
+                    inspection=inspection,
+                    name_check="transition",
+                    transitions=transitions.names,
+                )
+                if before is not None or _saved_normalized_parent_will_move(
+                    current_root, prior_path, transitions, inspection
+                ):
+                    # A physical rename still conflicts if its file is missing locally.
+                    assert incoming is not None
+                    operations.extend(
+                        _plan_spelling_change(
+                            prior_path,
+                            path,
+                            previous[prior_path],
+                            before,
+                            None,
+                            incoming,
+                            result_files[path],
+                        )
+                    )
+                    continue
             operation = _plan_path(
                 path,
                 previous.get(prior_path),

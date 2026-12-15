@@ -107,7 +107,9 @@ class Journal:
         new_ancestors = set()
         previous = {row.path: row for row in self.previous.state.files}
         result = {row.path: row for row in self.result.state.files}
-        old_by_new = {new: old for old, new in self.transitions.files.pairs.items()}
+        pairs = self.transitions.files.pairs
+        directory_pairs = self.transitions.directories.pairs
+        old_by_new = {new: old for old, new in pairs.items()}
         deletes = {op.path for op in self.operations if op.kind == "delete"}
         writes = {op.path: op for op in self.operations if op.kind == "write"}
         backed_write_ancestors = {
@@ -121,7 +123,7 @@ class Journal:
         }
         allowed = {
             old: new
-            for old, new in self.transitions.files.case_renames.items()
+            for old, new in pairs.items()
             if old in deletes and new in writes and writes[new].backup is None
         }
         allowed.update(self.transitions.directories.normalized_aliases)
@@ -152,7 +154,8 @@ class Journal:
             if op.kind == "rename-dir":
                 source = managed_path(op.source)
                 if (
-                    self.transitions.directories.case_renames.get(source) != op.path
+                    directory_pairs.get(source) != op.path
+                    or source.rsplit("/", 1)[-1] == op.path.rsplit("/", 1)[-1]
                     or not any(path.startswith(op.path + "/") for path in writes)
                     # Rollback must empty the destination before reversing the move.
                     or path_key(op.path) in backed_write_ancestors

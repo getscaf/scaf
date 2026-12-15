@@ -65,7 +65,7 @@ class PathSiblingError(ScafValidationError):
 
     def __init__(self, name: str, sibling: str):
         self.sibling = sibling
-        super().__init__(f"path component {name!r} collides with existing {sibling!r}")
+        super().__init__(f"path component {name!a} collides with existing {sibling!a}")
 
 
 # Unique names reject all aliases; spelling checks accept an exact match
@@ -115,11 +115,26 @@ def _check_entry_name(
             return spelling
         return _normalization_match(parent_fd, spelling, entries)
 
+    def lookup_misses(spelling: str) -> bool:
+        try:
+            os.lstat(spelling, dir_fd=parent_fd)
+        except FileNotFoundError:
+            return True
+        return False
+
     exact_entry = listed_name(name)
-    if equivalent is not None and exact_entry != listed_name(equivalent):
-        raise ScafValidationError(
-            f"Normalized spellings {name!r} and {equivalent!r} do not identify one entry."
-        )
+    if equivalent is not None:
+        other_entry = listed_name(equivalent)
+        if exact_entry != other_entry:
+            if (exact_entry is None and lookup_misses(name)) or (
+                other_entry is None and lookup_misses(equivalent)
+            ):
+                # On a normalization-sensitive filesystem, only one name may resolve.
+                alternate = other_entry
+            else:
+                raise ScafValidationError(
+                    f"Normalized spellings {name!a} and {equivalent!a} do not identify one entry."
+                )
     exact = exact_entry is not None
     if check == "exact" or (check == "spelling" and exact):
         return exact
@@ -137,14 +152,10 @@ def _check_entry_name(
             # Both entries exist; this is not a local rename of the exact one.
             raise PathSiblingError(name, alias)
         raise PathSpellingError(
-            f"path component {name!r} collides with existing {alias!r}"
+            f"path component {name!a} collides with existing {alias!a}"
         )
-    if not exact and alternate not in entries:
-        # A filesystem's own name equivalence need not agree with ours.
-        try:
-            os.lstat(name, dir_fd=parent_fd)
-        except FileNotFoundError:
-            return False
+    # A filesystem's own name equivalence need not agree with ours.
+    if not exact and alternate not in entries and not lookup_misses(name):
         raise PathSpellingError(f"path component {name!r} has no exact spelling")
     return exact
 

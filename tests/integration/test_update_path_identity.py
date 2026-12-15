@@ -120,7 +120,13 @@ def test_update_keeps_private_mode(tmp_path, monkeypatch, capsys, old, new):
     assert S_IMODE((project / new).stat().st_mode) == 0o600
 
 
-@pytest.mark.parametrize("model", ["normalizing", "native"])
+def _require_normalization_sensitive_filesystem(tmp_path):
+    (tmp_path / "é").touch()
+    if (tmp_path / "e\u0301").exists():
+        pytest.skip("requires normalization-sensitive lookup")
+
+
+@pytest.mark.parametrize("model", ["normalizing", "native", "sensitive"])
 @pytest.mark.parametrize("action", ["unchanged", "replace", "rename", "crash-delete"])
 def test_candidate_normalizes_parent(tmp_path, monkeypatch, capsys, model, action):
     old_parent = "Données"
@@ -128,6 +134,8 @@ def test_candidate_normalizes_parent(tmp_path, monkeypatch, capsys, model, actio
     old = f"{old_parent}/guide.md"
     renaming = action in {"rename", "crash-delete"}
     new = f"{new_parent}/{'GUIDE.md' if renaming else 'guide.md'}"
+    if model == "sensitive":
+        _require_normalization_sensitive_filesystem(tmp_path)
     if model == "native":
         probe = tmp_path / old_parent
         probe.mkdir()
@@ -179,13 +187,19 @@ def test_candidate_normalizes_parent(tmp_path, monkeypatch, capsys, model, actio
         assert snapshot(project) == before
         assert not list((project / ".scaf/transactions").glob("*"))
 
-    monkeypatch.setattr(transactions, "apply_operation", apply_without_moving)
-    assert main(["update"]) == 0
-    assert os.path.samestat((project / old_parent).stat(), old_directory)
-    assert snapshot(project)[f"{old_parent}/{new.rsplit('/', 1)[-1]}"][0] == (
+    actual_parent = old_parent
+    if model == "sensitive":
+        actual_parent = new_parent
+    else:
+        monkeypatch.setattr(transactions, "apply_operation", apply_without_moving)
+    assert main(["update"]) == 0, capsys.readouterr().err
+    assert os.path.samestat((project / actual_parent).stat(), old_directory)
+    assert snapshot(project)[f"{actual_parent}/{new.rsplit('/', 1)[-1]}"][0] == (
         candidate.encode()
     )
-    if action == "unchanged":
+    if model == "sensitive":
+        assert not (project / old_parent).exists()
+    elif action == "unchanged":
         assert os.path.samestat((project / old).stat(), old_file)
     state = json.loads((project / ".scaf/state.json").read_text())
     assert {row["path"] for row in state["files"]} == {new}
@@ -194,6 +208,68 @@ def test_candidate_normalizes_parent(tmp_path, monkeypatch, capsys, model, actio
     assert "Local changes (potential update conflicts):\n  (none)\n" in (
         capsys.readouterr().out
     )
+
+
+@pytest.mark.parametrize("directory", [False, True], ids=["file", "directory"])
+@pytest.mark.parametrize("change", [False, True], ids=["same-bytes", "new-bytes"])
+@pytest.mark.parametrize("reverse", [False, True], ids=["to-nfd", "to-nfc"])
+def test_normalization_only_template_change(
+    tmp_path, monkeypatch, capsys, directory, change, reverse
+):
+    _require_normalization_sensitive_filesystem(tmp_path)
+    nfc = "Données" if directory else "café.txt"
+    nfd = unicodedata.normalize("NFD", nfc)
+    old_top, new_top = (nfd, nfc) if reverse else (nfc, nfd)
+    leaf = "/guide.md" if directory else ""
+    old, new = old_top + leaf, new_top + leaf
+    parent = make_parent(tmp_path / "parent", files={old: "previous"})
+    project = create_project(parent, monkeypatch)
+    _rename_template(parent, old_top, new_top)
+    candidate = "candidate" if change else "previous"
+    commit_files(parent, {f"template/{new}": candidate}, "Normalize managed path")
+
+    assert main(["update"]) == 0, capsys.readouterr().err
+    assert not (project / old_top).exists()
+    assert (project / new).read_text() == candidate
+
+
+@pytest.mark.parametrize("model", ["sensitive", "normalizing"])
+def test_case_renamed_directory_with_normalized_leaf(
+    tmp_path, monkeypatch, capsys, model
+):
+    leaf = "café.txt"
+    new_leaf = unicodedata.normalize("NFD", leaf)
+    parent = make_parent(tmp_path / "parent", files={f"Docs/{leaf}": "previous"})
+    project = create_project(parent, monkeypatch)
+    directory = (project / "Docs").stat()
+    _rename_template(parent, "Docs", "docs")
+    _rename_template(parent, f"docs/{leaf}", f"docs/{new_leaf}")
+    git(parent, "commit", "-m", "Rename directory and normalize leaf")
+    _model_project_aliases(monkeypatch, project, model)
+
+    assert main(["update"]) == 0, capsys.readouterr().err
+    assert "Docs" not in os.listdir(project)
+    assert os.path.samestat((project / "docs").stat(), directory)
+    assert (project / "docs" / new_leaf).read_text() == "previous"
+
+
+def test_normalized_directory_move_conflicts_with_local_deletion(
+    tmp_path, monkeypatch, capsys
+):
+    _require_normalization_sensitive_filesystem(tmp_path)
+    old = "Données"
+    new = unicodedata.normalize("NFD", old)
+    parent = make_parent(tmp_path / "parent", files={f"{old}/Sub/guide.md": "previous"})
+    project = create_project(parent, monkeypatch)
+    (project / old / "Sub/guide.md").unlink()
+    (project / old / "Sub").rmdir()
+    _rename_template(parent, old, new)
+    git(parent, "commit", "-m", "Normalize managed directory")
+    before = snapshot(project)
+
+    assert main(["update"]) == 2, capsys.readouterr().err
+    assert "was deleted locally" in capsys.readouterr().err
+    assert snapshot(project) == before
 
 
 @pytest.mark.parametrize("directory", [False, True], ids=["file", "directory"])
@@ -217,7 +293,9 @@ def test_distinct_normalized_entries_are_not_one_path(
     git(parent, "commit", "-m", "Normalize path")
     before = snapshot(project)
     assert main(["update"]) == 2
-    assert "do not identify one entry" in capsys.readouterr().err
+    error = capsys.readouterr().err
+    assert "do not identify one entry" in error
+    assert ascii(original) in error and ascii(normalized) in error
     assert snapshot(project) == before
     assert (project / old).samefile(project / new)
     assert not (project / ".scaf/transactions").exists()
@@ -685,7 +763,7 @@ def test_managed_path_with_unmanaged_spelling_sibling(
         assert main(["update"]) == 2
         error = capsys.readouterr().err
         assert "ScafUpdateConflictError" in error
-        assert repr(name) in error and repr(alias) in error
+        assert ascii(name) in error and ascii(alias) in error
         assert snapshot(project) == before
         assert not (project / ".scaf/transactions").exists()
 
