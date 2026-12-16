@@ -1,0 +1,12 @@
+copier==8.1.0
+pathspec<2
+plumbum<3
+questionary<3
+prompt-toolkit<4
+jinja2==3.1.6
+packaging==25.0
+pyyaml==6.0.2
+pyyaml-include<2
+semantic-version==2.10.0
+black>=24.3
+isort>=5.10

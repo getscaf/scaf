@@ -1,5 +1,5 @@
 {
-  description = "Scaf dev environment.";
+  description = "Scaf application and dev environment.";
 
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs";
@@ -14,10 +14,13 @@
           inherit system;
         };
       in {
+        packages.default = import ./default.nix { inherit pkgs; };
+
         devShells.default = pkgs.mkShell {
           buildInputs = [
             pkgs.copier
             pkgs.nodejs
+            pkgs.just
             pkgs.nix-prefetch-git
             pkgs.python3
             pkgs.python3.pkgs.black

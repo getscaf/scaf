@@ -49,18 +49,28 @@ packages.
 
 ### Testing
 
-Run the installer tests from the repository root with Python 3:
+Use uv with Python 3.12 from the repository root and run checks through
+[`just`](https://just.systems/) (included in the Nix shell). The `justfile`
+runs tests in the project virtual environment, so they use the pinned Copier
+8.1.0 rather than a system Copier, and it ignores any `PYTHONPATH` that a Nix
+shell exports.
 
 ```sh
-python3 -m unittest discover -s tests -v
+just check                                   # everything CI runs
+just test                                    # full test suite
+just test tests/unit                         # focused tests
+just lint                                    # pre-commit hooks and ShellCheck
 ```
 
-To test the copier portion of Scaf, run the `./test-scaf.sh` script.
+Keep Git/Copier tests offline: make repositories, refs and commits in `tmp_path`
+with the helpers in `tests/support/`. Use `isolate_git_config` to ignore the host
+Git configuration and allow only the `file` transport. Do not clone public
+repositories, write to a user's home, or run real installer/maintenance
+subprocesses against their tool environments. Use a temporary HOME and stub
+external downloads and tool installs when testing the installer.
 
-If you are not using the Nix development environment, create a virtual environment and
-install black, isort and copier before running `./test-scaf.sh`.
-
-Running `./test-scaf.sh -h` shows the usage instructions:
+The separate `./test-scaf.sh` script tests Copier templates, not the Scaf CLI.
+Run `uv run ./test-scaf.sh -h` for its usage instructions:
 
 ```shell
 Usage: ./test-scaf.sh -t <template_folder> [-o <output_folder>] [-d <test_data>] [-h]
