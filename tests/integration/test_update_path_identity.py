@@ -233,6 +233,55 @@ def test_normalization_only_template_change(
     assert (project / new).read_text() == candidate
 
 
+@pytest.mark.parametrize("directory", [False, True], ids=["file", "directory"])
+def test_normalization_rename_conflicts_with_third_spelling(
+    tmp_path, monkeypatch, capsys, directory
+):
+    _require_normalization_sensitive_filesystem(tmp_path)
+    old = "café" if directory else "café.txt"
+    new = unicodedata.normalize("NFD", old)
+    third = old.upper()
+    leaf = "/guide.md" if directory else ""
+    parent = make_parent(tmp_path / "parent", files={old + leaf: "previous"})
+    project = create_project(parent, monkeypatch)
+    user_file = project / (third + leaf)
+    if directory:
+        try:
+            user_file.parent.mkdir()
+        except FileExistsError:
+            pytest.skip("requires separate case spellings")
+    try:
+        with user_file.open("x") as output:
+            output.write("unmanaged")
+    except FileExistsError:
+        pytest.skip("requires separate case spellings")
+    _rename_template(parent, old, new)
+    git(parent, "commit", "-m", "Normalize managed path")
+    before = snapshot(project)
+    original_entries = {name: (project / name).stat() for name in (old, third)}
+    assert main(["status"]) == 0
+    previous_status = capsys.readouterr().out
+    assert "ambiguous with unmanaged sibling" in previous_status
+
+    assert main(["update"]) == 2
+    error = capsys.readouterr().err
+    assert "Update conflicts:" in error and ascii(third) in error
+    assert main(["status"]) == 0
+    assert capsys.readouterr().out == previous_status
+    assert snapshot(project) == before
+    assert not (project / new).exists()
+    for name, entry in original_entries.items():
+        assert os.path.samestat((project / name).stat(), entry)
+    assert not (project / ".scaf/transactions").exists()
+    user_file.unlink()
+    if directory:
+        user_file.parent.rmdir()
+    assert main(["status"]) == 0
+    assert "Local changes (potential update conflicts):\n  (none)\n" in (
+        capsys.readouterr().out
+    )
+
+
 @pytest.mark.parametrize("model", ["sensitive", "normalizing"])
 def test_case_renamed_directory_with_normalized_leaf(
     tmp_path, monkeypatch, capsys, model

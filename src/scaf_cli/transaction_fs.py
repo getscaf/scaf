@@ -151,6 +151,10 @@ def _check_entry_name(
         if exact:
             # Both entries exist; this is not a local rename of the exact one.
             raise PathSiblingError(name, alias)
+        if equivalent is not None and alternate in entries:
+            # The saved entry and a third spelling exist, but the rendered
+            # spelling is absent. Do not treat the required move as a local edit.
+            raise PathSiblingError(equivalent, alias)
         raise PathSpellingError(
             f"path component {name!a} collides with existing {alias!a}"
         )
