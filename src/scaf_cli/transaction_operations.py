@@ -6,7 +6,6 @@ from .atomic_fs import rename_directory_noreplace
 from .errors import ScafValidationError
 from .journal import Operation
 from .managed_paths import require_same_directory
-from .paths import NameTransition
 from .transaction_fs import (
     Directory,
     NameCheck,
@@ -40,8 +39,8 @@ def apply_operation(
                     )
                 with parent.child(old) as directory:
                     _require_empty_shell(directory)
-                _move_directory(parent, op, old, scratch, progress)
-                _move_directory(parent, op, scratch, name, progress)
+                _move_directory(parent, op, old, scratch, scratch, progress)
+                _move_directory(parent, op, scratch, name, scratch, progress)
             elif op.kind == "mkdir":
                 if parent.entry(name) is not None:
                     raise ScafValidationError("Directory target is no longer absent.")
@@ -67,7 +66,9 @@ def apply_operation(
                 )
 
 
-def verify_operation(root: Directory, op: Operation, progress: Progress) -> None:
+def verify_operation(
+    root: Directory, identifier: str, op: Operation, progress: Progress
+) -> None:
     path = root.path / op.path
     transition = root.transition(op.path)
     if op.kind == "delete" and transition:
@@ -90,8 +91,9 @@ def verify_operation(root: Directory, op: Operation, progress: Progress) -> None
                 raise ScafValidationError("Applied parent directory is missing.")
             progress.require_parent(parent, name)
             if op.kind == "rename-dir":
-                parent.check_name(name, "alias")
-                _require_directory_identity(parent, name, op)
+                scratch = scratch_name(identifier, op.number)
+                if _directory_location(parent, op, scratch) != name:
+                    raise ScafValidationError("Expected moved directory is missing.")
             elif op.kind == "mkdir":
                 parent.check_name(name, "spelling")
                 entry = require_kind(parent, name, is_directory=True)
@@ -172,8 +174,8 @@ def restore_operation(
                     with parent.child(current) as directory:
                         _require_empty_shell(directory)
                     if current != scratch:
-                        _move_directory(parent, op, current, scratch)
-                    _move_directory(parent, op, scratch, old)
+                        _move_directory(parent, op, current, scratch, scratch)
+                    _move_directory(parent, op, scratch, old, scratch)
                 return
             if op.kind != "mkdir":
                 if (
@@ -228,20 +230,18 @@ def _require_directory_identity(parent: Directory, name: str, op: Operation) -> 
 
 def _directory_location(parent: Directory, op: Operation, scratch: str) -> str:
     old, new = Path(op.source).name, Path(op.path).name
-    # Use the old spelling at this parent, even if the parent's own spelling changed.
-    names = [
-        name
-        for name, other in ((old, new), (new, old))
-        if parent.check_name(
-            name, "transition", transition=NameTransition("case", other)
-        )
-    ]
-    if parent.check_name(scratch, "alias"):
-        names.append(scratch)
-    if len(names) != 1:
+    location = parent.spelling_pair(old, new).require_unambiguous()
+    at_scratch = parent.check_name(scratch, "alias")
+    if location == "only-old" and not at_scratch:
+        name = old
+    elif location == "only-new" and not at_scratch:
+        name = new
+    elif location == "both-absent" and at_scratch:
+        name = scratch
+    else:
         raise ScafValidationError(f"Cannot identify the directory for {op.path!r}.")
-    _require_directory_identity(parent, names[0], op)
-    return names[0]
+    _require_directory_identity(parent, name, op)
+    return name
 
 
 def _require_empty_shell(directory: Directory) -> None:
@@ -256,6 +256,7 @@ def _move_directory(
     op: Operation,
     source: str,
     destination: str,
+    scratch: str,
     progress: Progress | None = None,
 ) -> None:
     with parent.child(source) as directory:
@@ -263,6 +264,8 @@ def _move_directory(
             raise ScafValidationError(f"Directory identity changed for {source!r}.")
         parent.verify_binding()
         parent.check_path_names(source, "alias")
+        if _directory_location(parent, op, scratch) != source:
+            raise ScafValidationError("Expected directory move source is missing.")
         if parent.check_name(destination, "alias"):
             raise ScafValidationError(f"Directory destination {destination!r} exists.")
         parent.verify_child(directory)

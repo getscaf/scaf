@@ -181,14 +181,9 @@ def _saved_normalized_parent_will_move(
                 if (
                     parent is not None
                     and name != new_name
-                    and parent.check_name(name, "transition")
-                    and not parent.check_name(
-                        new_name,
-                        "transition",
-                        transition=NameTransition("normalization", name),
-                    )
+                    and parent.spelling_pair(name, new_name).require_unambiguous()
+                    == "only-old"
                 ):
-                    parent.verify_binding()
                     return True
     return False
 

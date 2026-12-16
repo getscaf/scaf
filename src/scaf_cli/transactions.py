@@ -21,7 +21,7 @@ from .journal import (
     write_journal,
 )
 from .managed_paths import normalized_file_mode
-from .paths import NameTransition, path_key, path_prefixes
+from .paths import path_key, path_prefixes
 from .project_lock import LockedProject, require_project_lock
 from .reconciliation import (
     DeleteOperation,
@@ -94,20 +94,20 @@ def _operations(
         if new not in written_directories:
             continue
         try:
-            with probe.parent(old, name_check="transition") as (parent, name):
-                if parent is None or not parent.check_name(name, "transition"):
+            with probe.parent(old, name_check="transition", check_leaf=False) as (
+                parent,
+                name,
+            ):
+                if parent is None:
+                    continue
+                location = parent.spelling_pair(
+                    name, Path(new).name
+                ).require_unambiguous()
+                if location not in {"only-old", "same-entry"}:
                     continue
                 with parent.child(name) as directory:
                     existing_targets.add(new)
-                    new_name = Path(new).name
-                    if old in transitions.directories.case_renames or (
-                        new_name != name
-                        and not parent.check_name(
-                            new_name,
-                            "transition",
-                            transition=NameTransition("normalization", name),
-                        )
-                    ):
+                    if location == "only-old":
                         _check_directory_shell(
                             directory, old, old_directories, old_deletes
                         )
@@ -380,7 +380,7 @@ def commit_transaction(transaction: PreparedTransaction) -> None:
             state_changes.apply(project.metadata, progress)
             state_changes.verify_applied(project.metadata, progress)
             for op in journal.operations:
-                verify_operation(root, op, progress)
+                verify_operation(root, journal.identifier, op, progress)
             _validate_location(project, transactions, directory)
             transactions.rename(directory, terminal)
         except ScafTransactionError as error:

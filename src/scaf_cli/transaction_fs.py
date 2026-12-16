@@ -13,7 +13,7 @@ from typing import Literal
 
 from .errors import ScafTransactionError, ScafValidationError
 from .managed_paths import DIRECTORY_FLAGS, require_same_directory, rmdir_verified
-from .paths import NameTransition, path_key, path_prefixes
+from .paths import NameTransition, path_key, path_prefixes, same_spelling
 
 
 @dataclass(frozen=True)
@@ -72,6 +72,19 @@ class PathSiblingError(ScafValidationError):
 # alongside a separate sibling. A filesystem-normalized spelling of the same
 # entry also counts as exact; case-only differences never do.
 NameCheck = Literal["alias", "spelling", "exact", "transition"]
+PairLocation = Literal["same-entry", "only-old", "only-new", "both-absent"]
+
+
+@dataclass(frozen=True)
+class SpellingPair:
+    location: PairLocation | Literal["conflicting-entries"]
+    conflict: ScafValidationError | None = None
+
+    def require_unambiguous(self) -> PairLocation:
+        if self.location == "conflicting-entries":
+            assert self.conflict is not None
+            raise self.conflict
+        return self.location
 
 
 @dataclass
@@ -179,6 +192,23 @@ def _normalization_match(
         except FileNotFoundError:
             continue
     return None
+
+
+def _check_transition_name(
+    fd: int, name: str, entries: Collection[str], transition: NameTransition
+) -> bool:
+    if transition.kind == "normalization":
+        return _check_entry_name(
+            fd, name, "alias", entries, equivalent=transition.alternate
+        )
+    try:
+        return _check_entry_name(fd, name, "alias", entries)
+    except PathSpellingError:
+        # Never follow the alias, and never accept simultaneous entries
+        # or a third spelling. The intended counterpart must be exact.
+        if not _check_entry_name(fd, transition.alternate, "alias", entries):
+            raise
+        return False
 
 
 class FileOps:
@@ -446,38 +476,49 @@ class Directory:
         name_check: NameCheck,
         *,
         alternate: str | None = None,
-        transition: NameTransition | None = None,
     ) -> bool:
-        entries = (
+        entries = self._spellings(name)
+        if name_check == "transition" and self.transitions:
+            root = self
+            while root.ancestor is not None:
+                root = root.ancestor
+            transition = self.transitions.get(self.path.relative_to(root.path) / name)
+            if transition is not None:
+                return _check_transition_name(self.fd, name, entries, transition)
+        return _check_entry_name(
+            self.fd,
+            name,
+            "alias" if name_check == "transition" else name_check,
+            entries,
+            alternate=alternate if name_check != "transition" else None,
+        )
+
+    def _spellings(self, name: str) -> Collection[str]:
+        return (
             self.inspection.spellings(self, path_key(name))
             if self.inspection is not None
             else os.listdir(self.fd)
         )
-        if name_check == "transition":
-            if transition is None and self.transitions:
-                root = self
-                while root.ancestor is not None:
-                    root = root.ancestor
-                transition = self.transitions.get(
-                    self.path.relative_to(root.path) / name
-                )
-            if transition is not None and transition.kind == "normalization":
-                return _check_entry_name(
-                    self.fd, name, "alias", entries, equivalent=transition.alternate
-                )
-            try:
-                return _check_entry_name(self.fd, name, "alias", entries)
-            except PathSpellingError:
-                # Never follow the alias, and never accept simultaneous entries
-                # or a third spelling. The intended counterpart must be exact.
-                if transition is None or not _check_entry_name(
-                    self.fd, transition.alternate, "alias", entries
-                ):
-                    raise
-                return False
-        return _check_entry_name(
-            self.fd, name, name_check, entries, alternate=alternate
-        )
+
+    def spelling_pair(self, old: str, new: str) -> SpellingPair:
+        """Locate two spellings under this parent using one directory listing."""
+        entries = self._spellings(old)
+        kind = "normalization" if same_spelling(old, new) else "case"
+        try:
+            at_old = _check_transition_name(
+                self.fd, old, entries, NameTransition(kind, new)
+            )
+            at_new = _check_transition_name(
+                self.fd, new, entries, NameTransition(kind, old)
+            )
+        except ScafValidationError as error:
+            return SpellingPair("conflicting-entries", error)
+        self.verify_binding()
+        if at_old and at_new:
+            return SpellingPair("same-entry")
+        if at_old:
+            return SpellingPair("only-old")
+        return SpellingPair("only-new" if at_new else "both-absent")
 
     def check_path_names(self, name: str, name_check: NameCheck) -> None:
         for directory in self.chain():
