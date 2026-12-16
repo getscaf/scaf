@@ -8,7 +8,7 @@ user and the template deleted the file, only its managed-state entry is dropped.
 import hashlib
 import stat
 from collections.abc import Iterable, Mapping
-from contextlib import nullcontext
+from contextlib import ExitStack, nullcontext
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
@@ -193,6 +193,25 @@ def _saved_normalized_parent_will_move(
     return False
 
 
+def _has_colliding_path(root: Path, path: str, inspection: PathInspection) -> bool:
+    """Check for a mixed spelling without reading a file at that spelling."""
+    *parts, leaf = path.split("/")
+    with ExitStack() as opened:
+        parent = opened.enter_context(open_project_root(root, inspection=inspection))
+        for part in parts:
+            names = inspection.spellings(parent, path_key(part))
+            if not names:
+                parent.verify_binding()
+                return False
+            if len(names) > 1:
+                first, second, *_ = sorted(names)
+                raise PathSiblingError(first, second)
+            parent = opened.enter_context(parent.child(next(iter(names))))
+        exists = bool(inspection.spellings(parent, path_key(leaf)))
+        parent.verify_binding()
+        return exists
+
+
 def _plan_spelling_change(
     old: str,
     new: str,
@@ -319,6 +338,14 @@ def plan_reconciliation(
                     )
                     for name in (prior_path, path)
                 )
+                if (
+                    before is None
+                    and at_new is None
+                    and _has_colliding_path(current_root, prior_path, inspection)
+                ):
+                    raise ScafValidationError(
+                        f"{prior_path!r} has a different local spelling, renamed in template."
+                    )
                 operations.extend(
                     _plan_spelling_change(
                         prior_path,

@@ -421,6 +421,33 @@ def test_template_case_rename(tmp_path, monkeypatch, capsys, model, directory, a
     assert_clean()
 
 
+@pytest.mark.parametrize("model", ["sensitive", "insensitive", "normalizing"])
+@pytest.mark.parametrize("action", ["different-spelling", "deleted"])
+def test_directory_and_leaf_case_rename_conflict_message(
+    tmp_path, monkeypatch, capsys, model, action
+):
+    old = "Docs/A.md"
+    parent = make_parent(tmp_path / "parent", files={old: "previous"})
+    project = create_project(parent, monkeypatch)
+    _rename_template(parent, "Docs", "docs")
+    _rename_template(parent, "docs/A.md", "docs/a.md")
+    git(parent, "commit", "-m", "Rename managed directory and file")
+    if action == "different-spelling":
+        (project / old).rename(project / "relocating")
+        (project / "relocating").rename(project / "Docs/a.md")
+        message = "has a different local spelling"
+    else:
+        (project / old).unlink()
+        message = "was deleted locally"
+    before = snapshot(project)
+    _model_project_aliases(monkeypatch, project, model)
+
+    assert main(["update"]) == 2
+    assert f"{old!r} {message}" in capsys.readouterr().err
+    assert snapshot(project) == before
+    assert not (project / ".scaf/transactions").exists()
+
+
 def test_template_case_rename_does_not_adopt_unmanaged_sibling(
     tmp_path, monkeypatch, capsys
 ):
