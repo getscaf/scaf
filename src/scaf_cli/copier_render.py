@@ -106,10 +106,10 @@ def render_parent(
             ):
                 checkout = worker.template.local_abspath
                 adapter.use_parent_config(worker, declarations)
-                adapter.render_without_tasks(worker, parent=True)
+                rendered_paths = adapter.render_without_tasks(worker, parent=True)
                 tasks = adapter.finalize_tasks(worker) if finalize_tasks else ()
             _remove_answers_artifacts(root, _PARENT_ANSWERS)
-            return ParentRender(collect_files(root), tasks)
+            return ParentRender(collect_files(root, rendered_paths), tasks)
         except Exception as error:
             if isinstance(error, ScafError) and not isinstance(
                 error, ScafTemplateError
@@ -152,7 +152,7 @@ def render_child(
                 ) as worker,
             ):
                 checkout = worker.template.local_abspath
-                adapter.render_without_tasks(worker)
+                rendered_paths = adapter.render_without_tasks(worker)
         except ScafValidationError as error:
             raise ScafValidationError(f"Child {name!r}: {error}") from error
         except ScafTemplateError as error:
@@ -165,7 +165,7 @@ def render_child(
 
         try:
             _remove_answers_artifacts(root, _CHILD_ANSWERS)
-            rendered = collect_files(root)
+            rendered = collect_files(root, rendered_paths)
         except ScafValidationError as error:
             raise ScafValidationError(f"Child {name!r}: {error}") from error
 

@@ -738,8 +738,10 @@ class Copier81Compatibility:
             if name not in answers.hidden
         }
 
-    def render_without_tasks(self, worker: Worker, *, parent: bool = False) -> None:
-        """Render resolved data, opting into strict Compose rules for a parent."""
+    def render_without_tasks(
+        self, worker: Worker, *, parent: bool = False
+    ) -> tuple[str, ...]:
+        """Render resolved data and return the logical paths of rendered files."""
         self.require_supported_version()
         self._validate_question_checkout(worker)
         has_parent_files = True
@@ -760,7 +762,7 @@ class Copier81Compatibility:
             _configure_parent_environment(worker.jinja_env, worker.data.get("scaf"))
         self.collect_answers(worker, resolved=True)
         if not has_parent_files:
-            return
+            return ()
         copy_root = worker.template_copy_root
         if not parent:  # The parent copy root is fixed and already validated.
             try:
@@ -870,6 +872,7 @@ class Copier81Compatibility:
             worker._render_path = render_path
             if parent_paths is not None:
                 worker._render_file = render_file
+        return tuple(path.as_posix() for path in file_sources)
 
     def parent_answer_context(
         self, worker: Worker

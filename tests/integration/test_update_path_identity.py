@@ -1,6 +1,7 @@
 import json
 import os
 import unicodedata
+from pathlib import Path
 from stat import S_IMODE
 
 import pytest
@@ -8,7 +9,7 @@ from support.git_repositories import commit_files, git
 from support.transaction_projects import snapshot
 from support.update_projects import create_project, make_parent
 
-from scaf_cli import transaction_operations, transactions
+from scaf_cli import copier_render, transaction_operations, transactions
 from scaf_cli.cli import main
 from scaf_cli.errors import ScafTransactionError
 from scaf_cli.paths import path_key
@@ -124,6 +125,72 @@ def _require_normalization_sensitive_filesystem(tmp_path):
     (tmp_path / "é").touch()
     if (tmp_path / "e\u0301").exists():
         pytest.skip("requires normalization-sensitive lookup")
+
+
+def _model_normalizing_render_scratch(monkeypatch):
+    collect = copier_render.collect_files
+    lstat = Path.lstat
+
+    def collect_with_normalizing_scratch(root, *args, **kwargs):
+        # Model a scratch filesystem that exposes NFD names but also resolves
+        # NFC lookups. Do not change the checkout or the live project.
+        for path in sorted(root.rglob("*"), key=lambda path: -len(path.parts)):
+            decomposed = unicodedata.normalize("NFD", path.name)
+            if path.name != decomposed:
+                path.rename(path.with_name(decomposed))
+
+        def normalized_lookup(path):
+            if path.is_relative_to(root):
+                return lstat(
+                    root
+                    / unicodedata.normalize("NFD", path.relative_to(root).as_posix())
+                )
+            return lstat(path)
+
+        with monkeypatch.context() as scratch:
+            scratch.setattr(Path, "lstat", normalized_lookup)
+            return collect(root, *args, **kwargs)
+
+    monkeypatch.setattr(
+        copier_render, "collect_files", collect_with_normalizing_scratch
+    )
+
+
+def test_exact_compose_rule_uses_logical_rendered_path(tmp_path, monkeypatch):
+    nfc = "café.txt"
+    parent = make_parent(
+        tmp_path / "parent",
+        files={"caf{{ '\\u00e9' }}.txt.jinja": "rendered"},
+        manifest={"compose": {nfc: {"strategy": "render"}}},
+    )
+    _model_normalizing_render_scratch(monkeypatch)
+
+    project = create_project(parent, monkeypatch)
+    assert (project / nfc).read_text() == "rendered"
+    state = json.loads((project / ".scaf/state.json").read_text())
+    assert {entry["path"] for entry in state["files"]} == {nfc}
+
+
+def test_normalizing_render_scratch_preserves_template_rename(
+    tmp_path, monkeypatch, capsys
+):
+    _require_normalization_sensitive_filesystem(tmp_path)
+    nfc = "café.txt"
+    nfd = unicodedata.normalize("NFD", nfc)
+    old, new = "cafe{{ '\\u0301' }}.txt.jinja", "caf{{ '\\u00e9' }}.txt.jinja"
+    parent = make_parent(tmp_path / "parent", files={old: "previous"})
+    project = create_project(parent, monkeypatch)
+    assert (project / nfd).read_text() == "previous"
+    assert not (project / nfc).exists()
+    _rename_template(parent, old, new)
+    git(parent, "commit", "-m", "Render the NFC spelling")
+    _model_normalizing_render_scratch(monkeypatch)
+
+    assert main(["update"]) == 0, capsys.readouterr().err
+    assert not (project / nfd).exists()
+    assert (project / nfc).read_text() == "previous"
+    state = json.loads((project / ".scaf/state.json").read_text())
+    assert {entry["path"] for entry in state["files"]} == {nfc}
 
 
 @pytest.mark.parametrize("model", ["normalizing", "native", "sensitive"])
