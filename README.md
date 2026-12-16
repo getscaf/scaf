@@ -159,6 +159,9 @@ snapshot, recovery stops and keeps the journal rather than overwriting it.
 Use `scaf update`, not `copier update`, for Compose projects. Scaf preserves
 local edits when the template hasn't changed those files, refuses incompatible
 changes or overwrites of unmanaged files, and does not attempt a text merge.
+A directory case rename requires filesystem support for no-replace directory
+renames, and any case rename that would delete or replace a hard-linked managed
+file is blocked.
 A branch may advance and an omitted ref may select a newer release (or follow
 `HEAD` when there are no releases). A moved or missing locked tag is an error;
 explicit commits do not move. Use `--vcs-ref` to change the requested parent
